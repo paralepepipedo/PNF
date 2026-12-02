@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PNF · Respuesta a oficios de Fiscalización
 // @namespace    pnf.seremitt
-// @version      0.4.9
+// @version      0.4.13
 // @description  Responde los oficios de Fiscalización desde el SGD: lee el oficio, arma el análisis técnico y el memo, y lo envía. Ventana, configuración, respaldo, usuarios, alertas, lectura de oficios, análisis técnico, memo, Excel y aportes de supervisores.
 // @match        https://sgd.mtt.cl/*
 // @noframes
@@ -24,7 +24,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '0.4.9';
+  const VERSION = '0.4.13';
   const URL_ACTUALIZAR = 'https://raw.githubusercontent.com/paralepepipedo/PNF/main/PNF.user.js'; // debe coincidir con @updateURL
   const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (window.top !== window.self || document.getElementById('pnf-host')) return;
@@ -198,19 +198,28 @@
   }
   const versionArchivo = () => ({ rev: D.rev, ts: D.guardado, titular: R.titular, ses: SESION, v: VERSION });
   let copiaN = 0;
-  async function copiaSeguridad() {
+  async function copiaSeguridad(motivo) {
     if (S.carpeta !== 'ok') return;
-    const texto = jsonStr(D);
+    const texto = jsonStr(Object.assign({}, D, { _copia: { motivo: motivo || 'automática', cuando: new Date().toISOString() } }));   // «_copia» solo sirve para mostrar la lista al restaurar
     await FS.escribir('PNF-datos-' + stamp() + '-' + String(++copiaN % 1000).padStart(3, '0') + '.json', texto, 'copias');
     const lst = (await FS.listar('copias')).filter(n => /^PNF-datos-.*\.json$/.test(n)).sort();
     while (lst.length > 10) await FS.borrar(lst.shift(), 'copias');
     L.ultCopia = Date.now(); saveL();
   }
+  // copia de seguridad ANTES de borrar o reemplazar datos (en la carpeta «copias»; además, la última queda en este equipo).
+  // Devuelve false si la copia en la carpeta falló y prefieres cancelar la acción.
+  async function respaldoAntes(motivo) {
+    let err = '';
+    if (S.carpeta === 'ok') { try { await copiaSeguridad('antes de ' + motivo); } catch (e) { err = e.message || String(e); } }
+    try { GMX.set('pnf.datos.antes', { motivo, cuando: new Date().toISOString(), datos: D }); } catch (e) { /* sin copia en este equipo */ }
+    if (!err) return true;
+    return (await dialogo('No se pudo hacer la copia de seguridad', `<div>Antes de ${esc(motivo)}, PNF intentó guardar una copia en la carpeta y falló: ${esc(err)}</div><div style="margin-top:6px">¿Continuar igual?</div>`, [['no', 'Cancelar', true], ['si', 'Continuar igual']])) === 'si';
+  }
   async function escribirDatos(forzarCopia) {
     if (S.carpeta === 'ok') {
       await FS.escribir('PNF-datos.json', jsonStr(D));
       await FS.escribir('PNF-version.json', jsonStr(versionArchivo()));
-      if (forzarCopia || Date.now() - L.ultCopia > 10 * 60 * 1000) await copiaSeguridad();
+      if (forzarCopia || Date.now() - L.ultCopia > 10 * 60 * 1000) await copiaSeguridad(forzarCopia ? 'al guardar (manual o cambio importante)' : 'automática');
       L.ultResp = new Date().toISOString(); saveL();
       S.ver = versionArchivo();
       return true;
@@ -249,7 +258,7 @@
   async function cargarDeCarpeta(motivo) {
     if (S.carpeta !== 'ok') return false;
     const d = await leerJSON('PNF-datos.json'); if (!d) return false;
-    try { await copiaSeguridad(); } catch (e) { /* ignorar */ }
+    try { await copiaSeguridad('antes de restaurar desde la carpeta'); } catch (e) { /* ignorar */ }
     GMX.set('pnf.datos.anterior', D);
     D = normD(Object.assign(datosNuevos(), d)); GMX.set('pnf.datos', D); S.conflicto = false; S.dirty = false; S.ofrecer = null;
     toast('Datos cargados desde la carpeta (revisión ' + D.rev + ')' + (motivo ? ' · ' + motivo : '')); return true;
@@ -574,7 +583,7 @@ table.t tr.fl th { background:#f4f3ef; padding:2px 3px; border-color:#ddd #bbb #
   }
   function cfgResp() {
     const t = esTit(), carp = { ok: '<span class="estado e-v">conectada</span>', sin: '<span class="estado e-a">sin conectar</span>', permiso: '<span class="estado e-a">falta confirmar el permiso</span>' }[S.carpeta];
-    return `<div class="g2"><div>${frame('Carpeta de respaldo y de datos compartidos', `<div class="note">${t ? 'PNF reescribe sola los archivos cada vez que se guarda algo importante. El analista no tiene que hacer nada.' : 'PNF lee de esta carpeta los datos de ' + esc(R.titular) + '. No escribe ahí los datos del titular.'}</div><dl class="kv"><dt>Carpeta</dt><dd>${carp} <span class="mono">${esc(S.carpetaNombre)}</span></dd>${t ? dl('Archivos', '<span class="mono">PNF-datos.json</span> (datos) · <span class="mono">PNF-version.json</span> (aviso de cambios, diminuto) · <span class="mono">copias/</span> (últimas 10)') : ''}${dl('Último respaldo', cuando(L.ultResp))}${dl('No incluye', 'la clave de Gemini: se guarda solo en cada computador. ' + btn('Ir a la clave de Gemini…', 'data-ct="lec"', 'peq'))}</dl><div class="row" style="margin-top:8px">${btn(S.carpeta === 'sin' ? 'Elegir carpeta…' : 'Cambiar carpeta…', 'data-a="carpeta"')}${S.carpeta === 'permiso' ? btn('Permitir', 'data-a="permiso"', 'def') : ''}${t ? btn('Respaldar ahora', 'data-a="resp-ahora"', 'def') + btn('Restaurar desde la carpeta…', 'data-a="adoptar"') : ''}</div>`)}</div><div>
+    return `<div class="g2"><div>${frame('Carpeta de respaldo y de datos compartidos', `<div class="note">${t ? 'PNF reescribe sola los archivos cada vez que se guarda algo importante. El analista no tiene que hacer nada.' : 'PNF lee de esta carpeta los datos de ' + esc(R.titular) + '. No escribe ahí los datos del titular.'}</div><dl class="kv"><dt>Carpeta</dt><dd>${carp} <span class="mono">${esc(S.carpetaNombre)}</span></dd>${t ? dl('Archivos', '<span class="mono">PNF-datos.json</span> (datos) · <span class="mono">PNF-version.json</span> (aviso de cambios, diminuto) · <span class="mono">copias/</span> (últimas 10)') : ''}${dl('Último respaldo', cuando(L.ultResp))}${dl('No incluye', 'la clave de Gemini: se guarda solo en cada computador. ' + btn('Ir a la clave de Gemini…', 'data-ct="lec"', 'peq'))}</dl><div class="row" style="margin-top:8px">${btn(S.carpeta === 'sin' ? 'Elegir carpeta…' : 'Cambiar carpeta…', 'data-a="carpeta"')}${S.carpeta === 'permiso' ? btn('Permitir', 'data-a="permiso"', 'def') : ''}${t ? btn('Respaldar ahora', 'data-a="resp-ahora"', 'def') + btn('Restaurar desde la carpeta…', 'data-a="adoptar"') + btn('Restaurar una copia…', 'data-a="rest-copia"') : ''}</div>`)}</div><div>
       ${frame('Que el respaldo llegue a Google Drive (una sola vez)', '<ol style="margin:0;padding-left:20px;line-height:1.6"><li>Instala <b>Google Drive para escritorio</b> e inicia sesión con tu cuenta.</li><li>En Drive crea una carpeta, por ejemplo <b>Mi unidad\\Unidad Analisis\\PNF</b>.</li><li>Aquí pulsa <b>Elegir carpeta…</b> (o «Cambiar carpeta…» si ya hay una) y elige esa carpeta. Desde ese momento PNF escribe ahí sin pedir nada.</li><li>Si Chrome vuelve a pedir permiso al reabrir el navegador, aparece un aviso con el botón <b>Permitir</b>. Mientras no se confirme, PNF guarda una copia en <b>Descargas\\PNF-respaldos</b> para no quedar sin respaldo.</li></ol>')}
       ${frame('Usar PNF en otro computador', '<ol style="margin:0;padding-left:20px;line-height:1.6"><li>Instala <b>Tampermonkey</b> y abre el enlace de PNF en GitHub para instalarlo.</li><li>Instala <b>Google Drive para escritorio</b> con la misma cuenta, para que aparezca la carpeta PNF.</li><li>Abre el SGD y pulsa <b>Elegir carpeta…</b> señalando la carpeta de Drive.</li><li>PNF encuentra los datos y, si eres el titular, ofrece restaurarlos. Después pega la clave de Gemini.</li></ol>')}</div></div>`;
   }
@@ -673,6 +682,33 @@ table.t tr.fl th { background:#f4f3ef; padding:2px 3px; border-color:#ddd #bbb #
     if (r !== 'ok') return;
     if (await cargarDeCarpeta('restaurado')) { render(); }
   }
+  // elegir una de las últimas copias de seguridad y volver a ese estado (antes se guarda una copia del estado actual)
+  async function restaurarCopia() {
+    if (!esTit()) return aviso('Solo el titular (' + esc(R.titular) + ') puede restaurar copias.');
+    if (S.carpeta !== 'ok') return aviso('Primero conecta la carpeta de respaldo.');
+    const lista = [];
+    ocupado('Leyendo las copias…', 'carpeta «copias»');
+    try {
+      const nombres = (await FS.listar('copias')).filter(n => /^PNF-datos-.*\.json$/.test(n)).sort().reverse();
+      for (const n of nombres) {
+        try {
+          const d = JSON.parse(await FS.leer(n, 'copias')), m = n.match(/PNF-datos-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/);
+          lista.push({ d, cu: d._copia && d._copia.cuando ? cuando(d._copia.cuando) : (m ? m[3] + '/' + m[2] + ' ' + m[4] + ':' + m[5] : n), motivo: (d._copia && d._copia.motivo) || 'automática', nof: Object.keys(d.oficios || {}).length });
+        } catch (x) { /* copia ilegible: no se ofrece */ }
+      }
+    } catch (e) { libre(); return aviso('No pude leer las copias: ' + esc(e.message || String(e))); }
+    finally { libre(); }
+    if (!lista.length) return aviso('Todavía no hay copias en la carpeta «copias».');
+    const filas = lista.map((c, i) => `<label style="display:block;padding:3px 0"><input type="radio" name="cpSel" value="${i}"> <b>${esc(c.cu)}</b> · revisión ${esc(c.d.rev)} · ${c.nof} oficio(s) · <span style="color:#555">${esc(c.motivo)}</span></label>`).join('');
+    const r = await dialogo('Restaurar una copia', `<div>Elige la copia a la que quieres volver (las más nuevas primero).</div><div style="max-height:260px;overflow:auto;margin:8px 0;border:1px solid var(--fb);padding:4px 8px;background:#fff">${filas}</div><div class="note warn" style="margin:0">Antes de restaurar, PNF guarda una copia del estado actual. Se restaura todo: oficios, catálogo y configuración. Lo que hayas cambiado después de esa copia se pierde (queda en la copia que se hace ahora).</div>`, [['ok', 'Restaurar esta copia', true], ['no', 'Cancelar']], id => id === 'ok' && !$('input[name=cpSel]:checked') ? 'Elige una copia de la lista.' : null);
+    if (r !== 'ok') return;
+    const c = lista[+$('input[name=cpSel]:checked').value];
+    if (!(await respaldoAntes('restaurar la copia del ' + c.cu))) return;
+    const d = normD(Object.assign(datosNuevos(), c.d)); delete d._copia;
+    d.rev = Math.max(D.rev || 0, c.d.rev || 0, (S.ver && S.ver.rev) || 0);   // la revisión sigue creciendo: así no choca con la versión de la carpeta
+    D = d; GMX.set('pnf.datos', D); S.conflicto = false; S.dirty = false; S.selB.clear(); S.sel = ''; S.exp = ''; S.lec = null;
+    await guardar('copia del ' + c.cu + ' restaurada', true); render();
+  }
   async function traspasar() {
     const cand = Object.keys(R.roles).filter(u => u !== R.titular && R.roles[u] !== 'Espectador');
     if (!cand.length) return aviso('No hay otros usuarios con rol para traspasar. Agrega uno primero.');
@@ -684,7 +720,7 @@ table.t tr.fl th { background:#f4f3ef; padding:2px 3px; border-color:#ddd #bbb #
     if (q === D.cfg.visador || q === D.cfg.firmante) aviso('<b>' + esc(q) + '</b> figura como ' + (q === D.cfg.visador ? 'visador' : 'firmante') + ' en la configuración del SGD. Revisa Configuración › SGD antes de enviar.');
   }
   async function aplicarTraspaso(q, mot, hasta) {
-    try { if (esTit() && S.carpeta === 'ok') await copiaSeguridad(); } catch (e) { /* sigue */ }
+    try { if (esTit() && S.carpeta === 'ok') await copiaSeguridad('antes de traspasar el trabajo'); } catch (e) { /* sigue */ }
     R.hist.unshift({ f: hoyTxt() + ' ' + hh(), a: q, por: L.usuario, motivo: mot, hasta }); R.titular = q; R.desde = hoyTxt(); R.por = L.usuario; R.hasta = hasta === 'manual' ? '' : hasta;
     await guardarRoles('traspaso a ' + q);
   }
@@ -786,6 +822,7 @@ table.t tr.fl th { background:#f4f3ef; padding:2px 3px; border-color:#ddd #bbb #
       case 'carpeta': await elegirCarpeta(); break;
       case 'permiso': if (await conectar(true)) { await sincronizar(); toast('Carpeta reconectada'); } render(); break;
       case 'adoptar': await adoptar(); break;
+      case 'rest-copia': await restaurarCopia(); break;
       case 'resp-ahora': await guardar('respaldo manual', true); break;
       case 'pin': if (pinOk(valor('#pinIn'))) { S.pinOk = true; guardaPIN(); toast('Sección desbloqueada'); render(); } else { $('#pinMsg').textContent = 'PIN incorrecto.'; $('#pinIn').value = ''; $('#pinIn').focus(); } break;
       case 'bloq': S.pinOk = false; toast('Sección bloqueada'); render(); break;
@@ -1214,6 +1251,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     ocupado('Agregando a la lista…', e.exp);
     try {
       await quieto(60);   // deja que el indicador alcance a dibujarse
+      if (ya && !(await respaldoAntes('reemplazar la lectura de ' + e.exp))) return;
       await incorporarOficio(e, e.agregadoPor);
       if (e.aporteId) { D.aporteEst = D.aporteEst || {}; D.aporteEst[e.aporteId] = 'incorporado'; try { await FS.borrar(e.archivo, 'buzon'); } catch (x) { /* ya no estaba */ } }
       S.cola = S.cola.filter(x => x.id !== id); S.sel = e.exp; S.exp = e.exp;
@@ -1258,7 +1296,8 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
   }
   async function quitarOficio(ex) {
     const o = D.oficios[ex]; if (!o) return;
-    const c = await dialogo('Quitar de la lista', `<div>¿Quitar <b>${esc(ex)}</b> de la lista? Se pierde su análisis. Esta acción no se puede deshacer (queda la copia de seguridad anterior en la carpeta).</div>`, [['si', 'Quitar'], ['no', 'Cancelar', true]]); if (c !== 'si') return;
+    const c = await dialogo('Quitar de la lista', `<div>¿Quitar <b>${esc(ex)}</b> de la lista? Se pierde su análisis. Antes de quitarlo, PNF guarda una copia de seguridad en la carpeta «copias».</div>`, [['si', 'Quitar'], ['no', 'Cancelar', true]]); if (c !== 'si') return;
+    if (!(await respaldoAntes('quitar ' + ex + ' de la lista'))) return;
     delete D.oficios[ex]; if (S.sel === ex) S.sel = ''; if (S.lec && S.lec.exp === ex) S.lec = null; await guardar('oficio ' + ex + ' quitado', true); render();
   }
   async function verPdf(ex) {
@@ -1572,11 +1611,14 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
   function vSup() {
     const dt = datos(), ofs = dt.oficios || {}, ks = Object.keys(ofs), act = ks.filter(e => ofs[e].sgd !== 'Respondido').sort((a, b) => diasDe(ofs[b]) - diasDe(ofs[a]));
     const nP = ks.filter(e => ofs[e].sgd === 'Pendiente').length, nD = ks.filter(e => ofs[e].sgd === 'Devuelto').length, nZ = ks.filter(e => ofs[e].sgd === 'Por despachar').length, nR = ks.length - act.length;
-    const filas = act.map(e => { const o = ofs[e], c = conteo(o), n = diasDe(o), pc = c.n ? Math.round(c.ok * 100 / c.n) : 0; return `<tr data-fila="${esc(e)}"><td class="exp">${esc(e)}</td><td>${esc(tdoc(o))} ${esc(o.numero.split('/')[0])}</td><td><span class="estado ${n >= R.dias ? 'e-r' : ''}">${plazoTxt(n)}</span></td><td><span class="pbm"><i style="width:${pc}%"></i></span> ${c.ok}/${c.n}</td><td>${o.memoOk ? 'Sí' : '—'}</td><td><span class="estado ${o.sgd === 'Devuelto' ? 'e-a' : 'e-z'}">${esc(o.sgd)}</span></td><td>${esc(o.cargadoPor || R.titular)}</td></tr>`; }).join('');
+    const rec = ks.filter(e => ofs[e].sgd === 'Respondido').sort((a, b) => (+dmy(ofs[b].respondido) || 0) - (+dmy(ofs[a].respondido) || 0) || String(ofs[b].despachoClic || ofs[b].chk || '').localeCompare(String(ofs[a].despachoClic || ofs[a].chk || ''))).slice(0, 2);
+    const filas = act.concat(rec).map(e => { const o = ofs[e], c = conteo(o), n = diasDe(o), pc = c.n ? Math.round(c.ok * 100 / c.n) : 0, resp = o.sgd === 'Respondido'; return `<tr data-fila="${esc(e)}"><td class="exp">${esc(e)}</td><td>${esc(tdoc(o))} ${esc(o.numero.split('/')[0])}</td><td>${resp ? '<span class="estado e-v">resp. ' + esc(o.respondido || '—') + '</span>' : `<span class="estado ${n >= R.dias ? 'e-r' : ''}">${plazoTxt(n)}</span>`}</td><td><span class="pbm"><i style="width:${pc}%"></i></span> ${c.ok}/${c.n}</td><td>${o.memoOk ? 'Sí' : '—'}</td><td><span class="estado ${o.sgd === 'Devuelto' ? 'e-a' : resp ? 'e-v' : 'e-z'}">${esc(o.sgd)}</span></td><td>${esc(o.cargadoPor || R.titular)}</td></tr>`; }).join('');
     const mis = S.aportes.filter(a => a.de === L.usuario), nombre = { corregido: 'corregido por ' + R.titular, nuevo: 'esperando decisión de ' + R.titular, visto: 'visto por ' + R.titular, aplicada: 'aplicada', descartada: 'descartada', incorporado: 'ya está en la tabla de ' + R.titular };
-    return roBanner() + frame('Resumen', `<div class="row"><span class="estado e-p">${nZ} por despachar</span><span class="estado e-z">${nP} pendientes</span><span class="estado e-a">${nD} devuelto(s)</span><span class="estado e-v">${nR} respondido(s)</span><span class="sp"></span><span style="font-size:11.5px">Alerta de plazo: ${R.dias} días</span></div>`) +
-      frame('Avance de los oficios sin responder (' + act.length + ')', `<div class="lv" style="height:auto;max-height:250px"><table><tr><th>Expediente</th><th>Oficio</th><th>Lleva</th><th>Análisis</th><th>Memo</th><th>Estado</th><th>Cargado por</th></tr>${filas}</table></div><div style="font-size:11.5px;margin-top:6px">Doble clic en una fila para abrir el oficio (solo lectura).</div>`) +
-      frame('Mis aportes (' + mis.length + ')', mis.length ? `<div class="lv" style="height:auto;max-height:170px"><table><tr><th>Qué</th><th>Oficio</th><th>Cuándo</th><th>Estado</th></tr>${mis.map(a => `<tr><td>${tipoAp(a)}</td><td class="exp">${esc(a.exp)}${a.fila !== undefined ? ' · bloque ' + (a.fila + 1) : ''}</td><td>${esc(cuando(a.hora))}</td><td>${esc(nombre[a.tipo === 'oficio' && estAp(a.id) === 'nuevo' ? 'nuevo' : estAp(a.id)] || estAp(a.id))}</td></tr>`).join('')}</table></div>` : 'Todavía no has dejado aportes. En «Análisis técnico» cada bloque tiene un botón 💬, en «Memo» puedes reportar un error y con «Agregar oficio» puedes cargar uno nuevo.');
+    // «ya está en la tabla» solo si el expediente sigue en la lista de quien lo recibió (puede haberse quitado después)
+    const estTxt = a => { const e = estAp(a.id); if (a.tipo === 'oficio' && e === 'incorporado') { const o = ofs[a.exp]; return !o ? 'ya no está en la tabla de ' + R.titular + ' (se quitó de la lista)' : o.sgd === 'Respondido' ? 'ya está en la tabla de ' + R.titular + ' · respondido' + (o.respondido ? ' el ' + o.respondido : '') : nombre.incorporado; } return nombre[a.tipo === 'oficio' && e === 'nuevo' ? 'nuevo' : e] || e; };
+    return roBanner() + frame('Resumen global · todos los oficios cargados, sin filtro de fecha', `<div class="row"><span class="estado e-p">${nZ} por despachar</span><span class="estado e-z">${nP} pendientes</span><span class="estado e-a">${nD} devuelto(s)</span><span class="estado e-v">${nR} respondido(s)</span><span class="sp"></span><span style="font-size:11.5px">Alerta de plazo: ${R.dias} días</span></div>`) +
+      frame('Avance de los oficios (' + act.length + ' sin responder' + (rec.length ? ' · y ' + (rec.length === 1 ? 'el último respondido' : 'los ' + rec.length + ' últimos respondidos') : '') + ')', `<div class="lv" style="height:auto;max-height:250px"><table><tr><th>Expediente</th><th>Oficio</th><th>Lleva</th><th>Análisis</th><th>Memo</th><th>Estado</th><th>Cargado por</th></tr>${filas}</table></div><div style="font-size:11.5px;margin-top:6px">Primero los que faltan responder; al final, los últimos respondidos. Doble clic en una fila para abrir el oficio (solo lectura).</div>`) +
+      frame('Mis aportes (' + mis.length + ')', mis.length ? `<div class="lv" style="height:auto;max-height:170px"><table><tr><th>Qué</th><th>Oficio</th><th>Cuándo</th><th>Estado</th></tr>${mis.map(a => `<tr><td>${tipoAp(a)}</td><td class="exp">${esc(a.exp)}${a.fila !== undefined ? ' · bloque ' + (a.fila + 1) : ''}</td><td>${esc(cuando(a.hora))}</td><td>${esc(estTxt(a))}</td></tr>`).join('')}</table></div>` : 'Todavía no has dejado aportes. En «Análisis técnico» cada bloque tiene un botón 💬, en «Memo» puedes reportar un error y con «Agregar oficio» puedes cargar uno nuevo.');
   }
 
   /* ═══════════════ 12 · Memo (etapa 3): vista previa, PDF y Word con el formato oficial ═══════════════ */
@@ -1993,6 +2035,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
       if (faltan.length) {
         const rf = await dialogo('Ya no están en la bandeja', `<div>${faltan.length === 1 ? 'Este expediente ya <b>no está</b>' : 'Estos ' + faltan.length + ' expedientes ya <b>no están</b>'} en tu bandeja:</div><div style="max-height:190px;overflow:auto;margin:6px 0;line-height:1.7">${faltan.map(e => { const o = D.oficios[e]; return `<div><span class="exp">${esc(e)}</span> · ${esc(tdoc(o))} ${esc(String(o.numero || '').split('/')[0])} <span class="estado ${claseEstado(o.sgd)}">${esc(o.sgd)}</span></div>`; }).join('')}</div><div>¿Marcar${faltan.length === 1 ? 'lo' : 'los'} como <b>Respondido</b>?</div>`, [['si', 'Sí, marcar como respondido', true], ['no', 'No, dejar como está']]);
         siResp = rf === 'si';
+        if (siResp && !(await respaldoAntes('marcar ' + faltan.length + ' expediente(s) como respondidos'))) siResp = false;
       }
       const hoy = hoyTxt(), res = { enBandeja: 0, devueltos: 0, respondidos: 0 };
       Object.keys(D.oficios).forEach(e => {
@@ -2030,6 +2073,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     const o = D.oficios[ex]; if (!o || !esTit() || o.sgd !== 'Por despachar') return;
     const r = await dialogo('Descartar el memo preparado', `<div><span class="exp">${esc(ex)}</span> dejará de figurar como «Por despachar».</div><div class="note warn" style="margin:8px 0 0">PNF <b>no borra nada en el SGD</b>. Si el memo sigue en el expediente, elimínalo allá.</div><ul style="margin:8px 0 0;padding-left:18px;line-height:1.5"><li><b>Quitar solo la preparación:</b> conserva tu análisis.</li><li><b>Empezar de cero:</b> además reinicia el análisis (vuelve a las sugerencias, sin confirmar).</li></ul>`, [['solo', 'Quitar solo la preparación', true], ['cero', 'Empezar de cero'], ['no', 'Cancelar']]);
     if (r !== 'solo' && r !== 'cero') return;
+    if (r === 'cero' && !(await respaldoAntes('reiniciar el análisis de ' + ex))) return;
     if (RUN && RUN.exp === ex) cancelarRun(true);
     o.sgd = o.sgdAntes && o.sgdAntes !== 'Por despachar' ? o.sgdAntes : 'Pendiente';
     o.preparado = ''; o.despachoClic = ''; o.memoSgdFirma = ''; o.memoFirma = ''; o.memoOk = false; o.sgdTxt = 'preparación descartada el ' + hoyTxt() + ' ' + hh();
@@ -2315,6 +2359,6 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     if (esTit() && S.ofrecer) { await adoptar(); render(); }
     iniciarSondeo();
   }
-  if (W.__PNF_TEST) W.__PNF = { S, L, get R() { return R; }, set R(v) { R = v; }, get D() { return D; }, set D(v) { D = v; }, get V() { return V; }, FS, root, render, guardar, guardarRoles, sincronizar, conectar, elegirCarpeta, verificarBandeja, enviarSGD, filasBandeja, leerBandejaCompleta, correrRun, reanudarRun, cancelarRun, paginaSGD, get RUN() { return RUN; }, set RUN(v) { RUN = v; }, aplicarReglas, leerComentarioPagina, capturarComentario, comentarioRechazo, previoPDF, avisoYaCargado, loginActivo, esperarSesion, firmaMemo, memoViejo, descartarPreparacion, comprobarDespacho, dudaLectura, sugerir, conteo, textoAn, hojaMemo, paginasMemo, memoPDF, memoWord, nombreMemo, XL, consultaXl, indiceXl, exportarXl, abrirExportarXl, cuerpoExportarXl, abrirDetalleXl, filasDetXl, copiarDetXl, exportarDetXl, leerAportes, escribirAporte, procesarBuzon, agregarOficioSupervisor, incorporarOficio, descargarMemo, accionAnalisis, vAnalisis, vMemo, vExcel, vSup, leerArchivo, cargarArchivos, agregarPend, descartarPend, errTxt, comparar, agrupar, filasOf, renderTabla, leerExpediente, leerDocumento, leerEncabezado, filasNormal, lineasPagina, lector, PDFS, cbAbrir, quitarOficio, corregirDatos, entradaPend, leerSesionSGD, verificarSesion, mismoNombre, candidatosPorNombre, guiaCarpeta, alertas, esTit, esAdm, pinOk, cmpVer, aplicarTraspaso, cargarDeCarpeta, copiaSeguridad, escribirDatos, iniciarSondeo, minimizar, restaurar, actualizar, identificar, VERSION };
+  if (W.__PNF_TEST) W.__PNF = { S, L, get R() { return R; }, set R(v) { R = v; }, get D() { return D; }, set D(v) { D = v; }, get V() { return V; }, FS, root, render, guardar, guardarRoles, sincronizar, conectar, elegirCarpeta, verificarBandeja, enviarSGD, filasBandeja, leerBandejaCompleta, correrRun, reanudarRun, cancelarRun, paginaSGD, get RUN() { return RUN; }, set RUN(v) { RUN = v; }, aplicarReglas, restaurarCopia, respaldoAntes, quitarOficio, leerComentarioPagina, capturarComentario, comentarioRechazo, previoPDF, avisoYaCargado, loginActivo, esperarSesion, firmaMemo, memoViejo, descartarPreparacion, comprobarDespacho, dudaLectura, sugerir, conteo, textoAn, hojaMemo, paginasMemo, memoPDF, memoWord, nombreMemo, XL, consultaXl, indiceXl, exportarXl, abrirExportarXl, cuerpoExportarXl, abrirDetalleXl, filasDetXl, copiarDetXl, exportarDetXl, leerAportes, escribirAporte, procesarBuzon, agregarOficioSupervisor, incorporarOficio, descargarMemo, accionAnalisis, vAnalisis, vMemo, vExcel, vSup, leerArchivo, cargarArchivos, agregarPend, descartarPend, errTxt, comparar, agrupar, filasOf, renderTabla, leerExpediente, leerDocumento, leerEncabezado, filasNormal, lineasPagina, lector, PDFS, cbAbrir, quitarOficio, corregirDatos, entradaPend, leerSesionSGD, verificarSesion, mismoNombre, candidatosPorNombre, guiaCarpeta, alertas, esTit, esAdm, pinOk, cmpVer, aplicarTraspaso, cargarDeCarpeta, copiaSeguridad, escribirDatos, iniciarSondeo, minimizar, restaurar, actualizar, identificar, VERSION };
   iniciar();
 })();
