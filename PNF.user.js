@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PNF · Respuesta a oficios de Fiscalización
 // @namespace    pnf.seremitt
-// @version      0.4.13
+// @version      0.4.15
 // @description  Responde los oficios de Fiscalización desde el SGD: lee el oficio, arma el análisis técnico y el memo, y lo envía. Ventana, configuración, respaldo, usuarios, alertas, lectura de oficios, análisis técnico, memo, Excel y aportes de supervisores.
 // @match        https://sgd.mtt.cl/*
 // @noframes
@@ -24,7 +24,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '0.4.13';
+  const VERSION = '0.4.15';
   const URL_ACTUALIZAR = 'https://raw.githubusercontent.com/paralepepipedo/PNF/main/PNF.user.js'; // debe coincidir con @updateURL
   const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (window.top !== window.self || document.getElementById('pnf-host')) return;
@@ -42,7 +42,7 @@
     if (Array.isArray(d.catalogo) && !d.catalogo.some(c => c.id === 'particular')) d.catalogo.unshift({ id: 'particular', t: 'Vehículo particular, no inscrito en el RNSTP', kw: ['folio:particular', 'folio:privado'] });   // datos guardados antes de la v0.4.8
     if (Array.isArray(d.catalogo) && !d.catalogo.some(c => c.id === 'nocursar')) d.catalogo.push({ id: 'nocursar', t: 'No se puede cursar infracción', kw: [] });   // datos guardados antes de la v0.4.5
     if (d.cfg) d.cfg.personas = arr(d.cfg.personas);
-    Object.keys(d.oficios || {}).forEach(e => { const o = d.oficios[e]; o.bloques = arr(o.bloques); (Array.isArray(o.bloques) ? o.bloques : []).forEach(b => { b.items = arr(b.items); }); });
+    Object.keys(d.oficios || {}).forEach(e => { const o = d.oficios[e]; if (o.respuestas !== undefined) o.respuestas = arr(o.respuestas); o.bloques = arr(o.bloques); (Array.isArray(o.bloques) ? o.bloques : []).forEach(b => { b.items = arr(b.items); }); });
     return d;
   }
   function normR(r) { r.admins = arr(r.admins); r.hist = arr(r.hist); return r; }
@@ -308,7 +308,7 @@
     });
     alertasAportes(A);
     devueltos().forEach(e => A.push(['mal', `⚠ <b>${esc(e)}</b> volvió a la bandeja: ya lo habías respondido el ${esc(datos().oficios[e].respondido || '—')}, por eso figura como <b>DEVUELTO</b>. ` + (t ? bt('Corregir y reenviar', 'data-a="corregir-reenviar" data-id="' + esc(e) + '"', 'def') + ' ' + bt('Marcar atendido', 'data-a="atend" data-id="' + esc(e) + '"', 'peq') : '') + htmlComentario(e)]));
-    if (t) S.aportes.filter(a => a.tipo === 'oficio' && estAp(a.id) === 'incorporado' && !(L.vistos || {})[a.id]).forEach(a => A.push(['inf', `➕ <b>${esc(a.de)}</b> agregó el oficio <b>${esc(a.exp)}</b> (${esc(cuando(a.hora))}). Ya está en tu tabla, marcado con ＋ «Agregado por ${esc(a.de)}». ` + bt('Entendido', 'data-a="vis" data-id="' + esc(a.id) + '"', 'peq')]));
+    if (t) S.aportes.filter(a => a.tipo === 'oficio' && estAp(a.id) === 'incorporado' && !(L.vistos || {})[a.id] && (dt.oficios || {})[a.exp]).forEach(a => A.push(['inf', `➕ <b>${esc(a.de)}</b> agregó el oficio <b>${esc(a.exp)}</b> (${esc(cuando(a.hora))}). Ya está en tu tabla, marcado con ＋ «Agregado por ${esc(a.de)}». ` + bt('Entendido', 'data-a="vis" data-id="' + esc(a.id) + '"', 'peq')]));
     return A;
   }
   function diasDesde(f) { const p = String(f || '').split('/').map(Number); if (p.length < 3) return 0; return Math.max(0, Math.round((Date.now() - new Date(p[2], p[1] - 1, p[0]).getTime()) / 864e5)); }
@@ -629,6 +629,20 @@ table.t tr.fl th { background:#f4f3ef; padding:2px 3px; border-color:#ddd #bbb #
     const nd = devueltos().length; $('#fabD').classList.toggle('on', nd > 0);   // ⚠ = hay oficios que volvieron a la bandeja
     $('#fab').title = 'PNF · ' + cp.v + ' vencido(s) · ' + cp.p + ' dentro del plazo' + (nd ? ' · ⚠ ' + nd + ' devuelto(s)' : '') + ' · arrastra para mover';
   }
+  // Cada vez que un oficio se responde se anota fecha, hora y de dónde sale: despachado desde PNF, marcado a mano o detectado al verificar la bandeja (en ese caso la fecha real no se puede saber)
+  const ORIGEN_RESP = { pnf: 'despachado desde PNF', verificacion: 'detectado al verificar la bandeja (la fecha real del despacho no se puede saber)', manual: 'marcado a mano como despachado' };
+  const respuestasDe = o => { if (Array.isArray(o.respuestas) && o.respuestas.length) return o.respuestas; return o.respondido ? [{ f: o.respondido, h: '', ts: o.despachoClic || '', origen: o.despachoClic ? 'pnf' : /a mano/.test(o.sgdTxt || '') ? 'manual' : 'verificacion' }] : []; };   // sin historial (oficios anteriores): se arma con lo que había
+  function anotarRespuesta(o, origen) {
+    const ahora = new Date(), r = { f: hoyTxt(), h: hh(ahora), ts: ahora.toISOString(), origen }, lst = respuestasDe(o), u = lst[lst.length - 1];
+    o.respondido = r.f;
+    if (u && u.origen === origen && u.f === r.f && u.h === r.h) { o.respuestas = lst; return; }   // ya estaba anotada
+    o.respuestas = lst.concat([r]);
+  }
+  const respLarga = r => r.f + (r.h ? ' ' + r.h : '') + (r.origen === 'verificacion' ? ' (detectado)' : r.origen === 'manual' ? ' (marcado a mano)' : '');
+  const respCorta = r => (r.origen === 'verificacion' ? 'detectado ' : 'resp. ') + String(r.f).replace(/^(\d{2}\/\d{2}\/)\d{2}(\d{2})$/, '$1$2');
+  const respTip = o => respuestasDe(o).map(r => 'Respondido el ' + respLarga(r) + ' — ' + ORIGEN_RESP[r.origen]).join('\n');
+  const respExcel = o => { const l = respuestasDe(o).slice().reverse(); return l.length ? respLarga(l[0]) + (l.length > 1 ? ' · anterior: ' + l.slice(1).map(respLarga).join(' · ') : '') : ''; };
+  const histResp = o => { const l = respuestasDe(o); return l.length ? '<div style="font-size:11.5px;margin-top:6px">' + l.map(r => 'Respondido el ' + esc(respLarga(r)) + ' — ' + esc(ORIGEN_RESP[r.origen])).join('<br>') + '</div>' : ''; };
   const claseEstado = s => s === 'Pendiente' ? 'e-z' : s === 'Devuelto' ? 'e-a' : s === 'Por despachar' ? 'e-p' : 'e-v';
   function conteoPlazo() { const os = datos().oficios || {}; let v = 0, p = 0; Object.keys(os).forEach(e => { if (os[e].sgd === 'Respondido') return; if (diasDe(os[e]) >= R.dias) v++; else p++; }); return { v, p }; }
   function pintarEstado() {
@@ -1230,6 +1244,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     const o = { exp: e.exp, idSgd: e.idSgd, tipoDoc: e.tipoDoc, numero: e.numero, fechaDoc: e.fechaDoc, llegada: ya ? ya.llegada : '', mat: e.mat, ant: e.ant, de: e.de, para: e.para, cc: e.cc, archivo: e.archivo, pags: e.pags,
       sgd: ya ? ya.sgd : 'Pendiente', sgdTxt: ya ? ya.sgdTxt : '', memoOk: false, bloques, cargadoPor: por || L.usuario, cargado: new Date().toISOString(),
       lectura: { fuente: e.usa, placasIA: nIA, placasNormal: e.normal.filas.length, ok: e.cmp.ok, difs: e.cmp.soloA.length + e.cmp.soloB.length, menores: e.cmp.menores.length, modelo: e.modelo, errIA: e.errIA, fecha: new Date().toISOString() } };
+    if (ya) { o.respondido = ya.respondido; o.respuestas = ya.respuestas; o.despachoClic = ya.despachoClic; }   // la fecha en que se respondió no se pierde al volver a leer el oficio
     if (ya && ya.sgd === 'Por despachar') { o.preparado = ya.preparado; o.memoSgdFirma = ya.memoSgdFirma; o.sgdAntes = ya.sgdAntes; }
     aplicarReglas(o, false); return o;
   }
@@ -1340,7 +1355,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     const Lx = filasOf(), tam = S.tb.tam === 'Todos' ? (Lx.length || 1) : +S.tb.tam, pags = Math.max(1, Math.ceil(Lx.length / tam)); S.tb.pag = Math.min(S.tb.pag, pags);
     const ini = (S.tb.pag - 1) * tam, vis = Lx.slice(ini, ini + tam);
     tb.innerHTML = vis.length ? vis.map(r => { const o = r.o, cs = claseEstado(o.sgd), pc = r.tot ? Math.round(r.ok * 100 / r.tot) : 0, med = o.cargadoPor && o.cargadoPor !== R.titular ? ` title="Agregado por ${esc(o.cargadoPor)}"` : '';
-      return `<tr class="${r.e === S.sel ? 'sel ' : ''}${o.sgd === 'Devuelto' ? 'dv' : ''}" data-fila="${esc(r.e)}"><td class="exp"${med}>${med ? '<span class="tag">＋</span> ' : ''}${esc(r.e)}</td><td>${esc(r.oficio)}</td><td>${corta(o.llegada || o.fechaDoc)}</td><td class="c">${o.sgd === 'Respondido' ? '—' : `<span class="estado ${r.n > 30 ? 'e-r' : r.n > 14 ? 'e-a' : ''}">${r.n} d</span>`}</td><td data-tip="${esc(o.mat)}">${esc(o.mat)}</td><td data-tip="${esc(o.para)}">${esc(o.para)}</td><td class="c"><span class="pbm"><i style="width:${pc}%"></i></span> ${r.ok}/${r.tot}</td><td class="c">${memoViejo(r.e) ? '<span class="estado e-r" data-tipf="Cambiaste algo después de generar el memo">Antiguo</span>' : o.memoOk ? 'Sí' : '—'}</td><td class="c"><span class="estado ${cs}">${esc(o.sgd)}</span></td></tr>`; }).join('')
+      return `<tr class="${r.e === S.sel ? 'sel ' : ''}${o.sgd === 'Devuelto' ? 'dv' : ''}" data-fila="${esc(r.e)}"><td class="exp"${med}>${med ? '<span class="tag">＋</span> ' : ''}${esc(r.e)}</td><td>${esc(r.oficio)}</td><td>${corta(o.llegada || o.fechaDoc)}</td><td class="c">${o.sgd === 'Respondido' ? (respuestasDe(o).length ? `<span class="estado e-v" data-tipf="${esc(respTip(o))}">${esc(respCorta(respuestasDe(o).slice(-1)[0]))}</span>` : '—') : `<span class="estado ${r.n > 30 ? 'e-r' : r.n > 14 ? 'e-a' : ''}">${r.n} d</span>`}</td><td data-tip="${esc(o.mat)}">${esc(o.mat)}</td><td data-tip="${esc(o.para)}">${esc(o.para)}</td><td class="c"><span class="pbm"><i style="width:${pc}%"></i></span> ${r.ok}/${r.tot}</td><td class="c">${memoViejo(r.e) ? '<span class="estado e-r" data-tipf="Cambiaste algo después de generar el memo">Antiguo</span>' : o.memoOk ? 'Sí' : '—'}</td><td class="c"><span class="estado ${cs}">${esc(o.sgd)}</span></td></tr>`; }).join('')
       : '<tr><td colspan="9" style="text-align:center;padding:16px;color:#666">' + (Object.keys(datos().oficios || {}).length ? 'No hay oficios que coincidan con los filtros.' : 'Todavía no hay oficios cargados.') + '</td></tr>';
     $$('.sortk').forEach(e => { e.textContent = ''; }); const sk = $('#sk-' + S.tb.ord.c); if (sk) sk.textContent = S.tb.ord.d > 0 ? '▲' : '▼';
     const nb = (t, p, dis, on) => `<span class="${dis ? 'dis' : on ? 'on' : ''}"${dis ? '' : ' data-pg="' + p + '"'}>${t}</span>`, pg = S.tb.pag;
@@ -1354,7 +1369,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     const t = esTit(), dt = datos(), n = Object.keys(dt.oficios || {}).length, F = S.tb.f;
     const inp = (k, ph) => `<input type="text" data-flt="${k}" placeholder="${ph}" value="${esc(F[k])}">`, sel = (k, ops) => `<select data-flt="${k}">${ops.map(o => `<option value="${o[0]}" ${F[k] === o[0] ? 'selected' : ''}>${o[1]}</option>`).join('')}</select>`;
     const tit = [['exp', 'Expediente'], ['of', 'Oficio'], ['llego', 'Llegó'], ['lleva', 'Lleva'], ['asunto', 'Asunto'], ['para', 'Para'], ['ana', 'Análisis'], ['memo', 'Memo'], ['est', 'Estado']].map(c => `<th><span class="ord" data-ord="${c[0]}">${c[1]}</span><span class="sortk" id="sk-${c[0]}"></span></th>`).join('');
-    const COLS = '<col style="width:130px"><col style="width:118px"><col style="width:74px"><col style="width:60px"><col><col><col style="width:108px"><col style="width:58px"><col style="width:116px">';
+    const COLS = '<col style="width:130px"><col style="width:118px"><col style="width:74px"><col style="width:122px"><col><col><col style="width:108px"><col style="width:58px"><col style="width:116px">';
     const carga = t ? frame('Cargar oficio', (S.leyendo ? `<div class="note inf">⏳ Leyendo <b>${esc(S.leyendo.nombre)}</b> (${S.leyendo.i} de ${S.leyendo.n})… puede tardar unos segundos.</div>` : '') +
       `<div class="drop" data-a="examinar" id="drop"><b>Arrastra aquí el PDF del oficio</b><br>o pulsa para elegirlo (puedes elegir varios)</div><div style="font-size:11.5px;margin-top:6px">${L.motor === 'gemini' && L.clave ? 'Se lee con Gemini y se comprueba con el lector normal del PDF. El expediente lo lee siempre una regla fija, nunca la IA.' : 'Se lee con el lector normal del PDF' + (L.motor === 'gemini' ? ' (falta la clave de Gemini en Configuración › Lectura y expediente).' : '.')}</div>` +
       (S.cola.length ? `<div style="margin-top:8px"><b>Leídos, por revisar (${S.cola.length})</b><div class="lv" style="height:auto;max-height:110px;margin-top:4px"><table>${S.cola.map(c => `<tr><td class="exp">${esc(c.exp || '(sin expediente)')}</td><td>${esc(c.archivo)}</td><td>${!dudaLectura(c) && TIPOS_DOC.includes(c.tipoDoc) ? '<span class="estado e-v">cuadra</span>' : '<span class="estado e-a">revisar</span>'}</td><td>${btn('Revisar', 'data-a="lec-ir" data-id="' + esc(c.id) + '"', 'peq def')}</td></tr>`).join('')}</table></div></div>` : '')) :
@@ -1612,7 +1627,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     const dt = datos(), ofs = dt.oficios || {}, ks = Object.keys(ofs), act = ks.filter(e => ofs[e].sgd !== 'Respondido').sort((a, b) => diasDe(ofs[b]) - diasDe(ofs[a]));
     const nP = ks.filter(e => ofs[e].sgd === 'Pendiente').length, nD = ks.filter(e => ofs[e].sgd === 'Devuelto').length, nZ = ks.filter(e => ofs[e].sgd === 'Por despachar').length, nR = ks.length - act.length;
     const rec = ks.filter(e => ofs[e].sgd === 'Respondido').sort((a, b) => (+dmy(ofs[b].respondido) || 0) - (+dmy(ofs[a].respondido) || 0) || String(ofs[b].despachoClic || ofs[b].chk || '').localeCompare(String(ofs[a].despachoClic || ofs[a].chk || ''))).slice(0, 2);
-    const filas = act.concat(rec).map(e => { const o = ofs[e], c = conteo(o), n = diasDe(o), pc = c.n ? Math.round(c.ok * 100 / c.n) : 0, resp = o.sgd === 'Respondido'; return `<tr data-fila="${esc(e)}"><td class="exp">${esc(e)}</td><td>${esc(tdoc(o))} ${esc(o.numero.split('/')[0])}</td><td>${resp ? '<span class="estado e-v">resp. ' + esc(o.respondido || '—') + '</span>' : `<span class="estado ${n >= R.dias ? 'e-r' : ''}">${plazoTxt(n)}</span>`}</td><td><span class="pbm"><i style="width:${pc}%"></i></span> ${c.ok}/${c.n}</td><td>${o.memoOk ? 'Sí' : '—'}</td><td><span class="estado ${o.sgd === 'Devuelto' ? 'e-a' : resp ? 'e-v' : 'e-z'}">${esc(o.sgd)}</span></td><td>${esc(o.cargadoPor || R.titular)}</td></tr>`; }).join('');
+    const filas = act.concat(rec).map(e => { const o = ofs[e], c = conteo(o), n = diasDe(o), pc = c.n ? Math.round(c.ok * 100 / c.n) : 0, resp = o.sgd === 'Respondido'; return `<tr data-fila="${esc(e)}"><td class="exp">${esc(e)}</td><td>${esc(tdoc(o))} ${esc(o.numero.split('/')[0])}</td><td>${resp ? (respuestasDe(o).length ? `<span class="estado e-v" data-tipf="${esc(respTip(o))}">${esc(respuestasDe(o).slice(-1)[0].origen === 'verificacion' ? 'detectado ' : 'resp. ')}${esc(respuestasDe(o).slice(-1)[0].f)}</span>` : '<span class="estado e-v">resp. —</span>') : `<span class="estado ${n >= R.dias ? 'e-r' : ''}">${plazoTxt(n)}</span>`}</td><td><span class="pbm"><i style="width:${pc}%"></i></span> ${c.ok}/${c.n}</td><td>${o.memoOk ? 'Sí' : '—'}</td><td><span class="estado ${o.sgd === 'Devuelto' ? 'e-a' : resp ? 'e-v' : 'e-z'}">${esc(o.sgd)}</span></td><td>${esc(o.cargadoPor || R.titular)}</td></tr>`; }).join('');
     const mis = S.aportes.filter(a => a.de === L.usuario), nombre = { corregido: 'corregido por ' + R.titular, nuevo: 'esperando decisión de ' + R.titular, visto: 'visto por ' + R.titular, aplicada: 'aplicada', descartada: 'descartada', incorporado: 'ya está en la tabla de ' + R.titular };
     // «ya está en la tabla» solo si el expediente sigue en la lista de quien lo recibió (puede haberse quitado después)
     const estTxt = a => { const e = estAp(a.id); if (a.tipo === 'oficio' && e === 'incorporado') { const o = ofs[a.exp]; return !o ? 'ya no está en la tabla de ' + R.titular + ' (se quitó de la lista)' : o.sgd === 'Respondido' ? 'ya está en la tabla de ' + R.titular + ' · respondido' + (o.respondido ? ' el ' + o.respondido : '') : nombre.incorporado; } return nombre[a.tipo === 'oficio' && e === 'nuevo' ? 'nuevo' : e] || e; };
@@ -1751,8 +1766,8 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
   const n0 = n => Number(n).toLocaleString('es-CL');
   const hayXl = r => r._h || (r._h = nzx(r.placa + r.lugar + r.texto + r.analisis + r.folio));   // búsqueda general: placa, lugar, infracción, análisis y folio
   const hayDet = r => nzx(r.placa + r.texto + r.analisis + r.lugar);                                  // buscador de la ventana de detalle
-  const COLS_XL = ['Expediente', 'Documento N°', 'Fecha documento', 'Fecha', 'Lugar', 'Hora', 'Folio', 'Placa', 'Tipo', 'Texto del oficio', 'Análisis técnico', 'Estado análisis'];
-  const filaXl = (x, r) => [x.id, x.doc, x.fechaDoc, r.fecha, r.lugar, r.hora, r.folio, r.placa, r.tipo, r.texto, r.analisis, r.estado];
+  const COLS_XL = ['Expediente', 'Documento N°', 'Fecha documento', 'Fecha', 'Lugar', 'Hora', 'Folio', 'Placa', 'Tipo', 'Texto del oficio', 'Análisis técnico', 'Estado análisis', 'Respondido el'];
+  const filaXl = (x, r) => [x.id, x.doc, x.fechaDoc, r.fecha, r.lugar, r.hora, r.folio, r.placa, r.tipo, r.texto, r.analisis, r.estado, x.resp];
   const hayFiltroXl = () => !!(XL.q.trim() || XL.sel);
   const MIME_XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -1762,7 +1777,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     return Object.keys(ofs).map(e => {
       const o = ofs[e], rows = [], c = conteo(o);
       (o.bloques || []).forEach(b => (b.items || []).forEach(i => { if (!i.p) return; rows.push({ fecha: b.fecha, lugar: b.lugar, hora: i.h, folio: i.f, placa: i.p, tipo: b.tipo, texto: b.texto, analisis: textoAn(b), estado: b.st === 'ok' ? 'confirmado' : 'pendiente' }); }));
-      return { id: e, o, doc: tdoc(o) + ' ' + (o.numero || ''), fechaDoc: o.fechaDoc || '', llegada: o.llegada || o.fechaDoc || '', sgd: o.sgd, placas: rows.length, bok: c.ok, nb: c.n, memo: !!o.memoOk, por: o.cargadoPor || '', rows, _h: nzx(e + ' ' + tdoc(o) + ' ' + (o.numero || '')) };
+      return { id: e, o, doc: tdoc(o) + ' ' + (o.numero || ''), fechaDoc: o.fechaDoc || '', llegada: o.llegada || o.fechaDoc || '', sgd: o.sgd, placas: rows.length, bok: c.ok, nb: c.n, memo: !!o.memoOk, por: o.cargadoPor || '', resp: respExcel(o), rows, _h: nzx(e + ' ' + tdoc(o) + ' ' + (o.numero || '')) };
     }).sort((a, b) => rank(a.o) - rank(b.o) || (rank(a.o) === 3 ? +dmy(b.o.fechaDoc) - +dmy(a.o.fechaDoc) : diasDe(b.o) - diasDe(a.o)));
   }
   // aplica el filtro de expediente y la búsqueda; si la búsqueda coincide con el expediente u oficio entran todas sus placas, si no solo las que coinciden
@@ -1813,9 +1828,9 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     const vis = q.lista.slice((XL.pag - 1) * tam, XL.pag * tam), conCoinc = !!q.nq;
     const filas = vis.map(z => { const x = z.x, pc = x.nb ? Math.round(x.bok * 100 / x.nb) : 0;
       const co = conCoinc ? `<td>${z.todo ? '<span class="tag">por expediente u oficio</span>' : '<b>' + z.hits.length + '</b> fila(s): <span class="mono">' + [...new Set(z.hits.map(r => r.placa))].slice(0, 3).join(', ') + '</span>'}</td>` : '';
-      return `<tr class="xfila" data-a="xl-fila" data-id="${esc(x.id)}"><td class="exp">▸ ${esc(x.id)}</td><td data-tip="${esc(x.doc)}">${esc(x.doc)}</td><td>${esc(x.fechaDoc)}</td><td>${esc(x.llegada)}</td><td><span class="estado ${claseEstado(x.sgd)}">${esc(x.sgd)}</span></td><td class="xnum">${n0(x.placas)}</td><td><span class="pbm"><i style="width:${pc}%"></i></span> ${x.bok}/${x.nb}</td><td class="xnum">${x.memo ? 'Sí' : '—'}</td>${co}</tr>`; }).join('');
-    const colg = `<colgroup><col style="width:150px"><col style="width:170px"><col style="width:96px"><col style="width:84px"><col style="width:112px"><col style="width:70px"><col style="width:112px"><col style="width:58px">${conCoinc ? '<col>' : ''}</colgroup>`;
-    return `<div class="tw"><table class="t">${colg}<thead><tr><th>Expediente</th><th>Documento</th><th>Fecha doc.</th><th>Llegó</th><th>Estado en el SGD</th><th class="xnum">Placas</th><th>Análisis</th><th>Memo</th>${conCoinc ? '<th>Coincidencias</th>' : ''}</tr></thead><tbody>${filas || '<tr><td colspan="9" style="text-align:center;padding:16px;color:#666">' + ((datos().oficios && Object.keys(datos().oficios).length) ? 'No hay expedientes que coincidan.' : 'Todavía no hay oficios cargados.') + '</td></tr>'}</tbody></table></div>` + pagerXl(q.lista.length, XL.pag, tam, 'main') +
+      return `<tr class="xfila" data-a="xl-fila" data-id="${esc(x.id)}"><td class="exp">▸ ${esc(x.id)}</td><td data-tip="${esc(x.doc)}">${esc(x.doc)}</td><td>${esc(x.fechaDoc)}</td><td>${esc(x.llegada)}</td><td><span class="estado ${claseEstado(x.sgd)}">${esc(x.sgd)}</span></td><td class="xnum">${n0(x.placas)}</td><td><span class="pbm"><i style="width:${pc}%"></i></span> ${x.bok}/${x.nb}</td><td class="xnum">${x.memo ? 'Sí' : '—'}</td><td data-tip="${esc(respTip(x.o))}">${esc(x.resp)}</td>${co}</tr>`; }).join('');
+    const colg = `<colgroup><col style="width:150px"><col style="width:170px"><col style="width:96px"><col style="width:84px"><col style="width:112px"><col style="width:70px"><col style="width:112px"><col style="width:58px"><col style="width:158px">${conCoinc ? '<col>' : ''}</colgroup>`;
+    return `<div class="tw"><table class="t">${colg}<thead><tr><th>Expediente</th><th>Documento</th><th>Fecha doc.</th><th>Llegó</th><th>Estado en el SGD</th><th class="xnum">Placas</th><th>Análisis</th><th>Memo</th><th>Respondido el</th>${conCoinc ? '<th>Coincidencias</th>' : ''}</tr></thead><tbody>${filas || '<tr><td colspan="10" style="text-align:center;padding:16px;color:#666">' + ((datos().oficios && Object.keys(datos().oficios).length) ? 'No hay expedientes que coincidan.' : 'Todavía no hay oficios cargados.') + '</td></tr>'}</tbody></table></div>` + pagerXl(q.lista.length, XL.pag, tam, 'main') +
       `<div class="xsmall" style="margin-top:6px">Clic en una fila = abre su detalle.</div>`;
   }
   function tablaXlPlaca(q) {
@@ -1897,8 +1912,8 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
   async function exportarXl0(fmt, alc) {
     const X = XLSX_LIB(); if (!X) { await aviso('No se cargó el componente para crear el Excel (SheetJS). Revisa la conexión y los permisos de Tampermonkey.'); return; }
     const I = XL.idx || (XL.idx = indiceXl()), vista = hayFiltroXl() && alc !== 'todo', lista = vista ? consultaXl().lista : I.map(x => ({ x, filas: x.rows })), wb = X.utils.book_new(); let nE = 0, nF = 0;
-    if (fmt === 'exp' || fmt === 'ambos') { const f = lista.map(z => ({ 'Expediente': z.x.id, 'Documento N°': z.x.doc, 'Fecha documento': z.x.fechaDoc, 'Llegó': z.x.llegada, 'Estado en el SGD': z.x.sgd, 'Placas': z.x.placas, 'Análisis confirmados': z.x.bok + '/' + z.x.nb, 'Memo': z.x.memo ? 'Sí' : 'No', 'Cargado por': z.x.por })); nE = f.length; if (f.length) hojaXl(X, wb, 'Expedientes', f, [14, 24, 14, 12, 16, 8, 12, 7, 14]); }
-    if (fmt === 'det' || fmt === 'ambos') { const f = filasDetalleXl(lista); nF = f.length; if (f.length) hojaXl(X, wb, 'Detalle', f, [14, 22, 14, 12, 40, 14, 12, 10, 24, 60, 50, 14]); }
+    if (fmt === 'exp' || fmt === 'ambos') { const f = lista.map(z => ({ 'Expediente': z.x.id, 'Documento N°': z.x.doc, 'Fecha documento': z.x.fechaDoc, 'Llegó': z.x.llegada, 'Estado en el SGD': z.x.sgd, 'Placas': z.x.placas, 'Análisis confirmados': z.x.bok + '/' + z.x.nb, 'Memo': z.x.memo ? 'Sí' : 'No', 'Cargado por': z.x.por, 'Respondido el': z.x.resp })); nE = f.length; if (f.length) hojaXl(X, wb, 'Expedientes', f, [14, 24, 14, 12, 16, 8, 12, 7, 14, 34]); }
+    if (fmt === 'det' || fmt === 'ambos') { const f = filasDetalleXl(lista); nF = f.length; if (f.length) hojaXl(X, wb, 'Detalle', f, [14, 22, 14, 12, 40, 14, 12, 10, 24, 60, 50, 14, 34]); }
     if (!wb.SheetNames.length) { await aviso('No hay filas para exportar.'); return; }
     const suf = vista ? '-' + [XL.sel.replace('/', '-'), nzx(XL.q)].filter(Boolean).join('-') : '';
     descargar(new Blob([X.write(wb, { bookType: 'xlsx', type: 'array' })], { type: MIME_XLSX }), 'PNF-acumulado' + suf + '.xlsx');
@@ -1907,7 +1922,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
   const exportarDetXl = () => limpio(async () => {
     const X = XLSX_LIB(), x = xlDetX(); if (!X || !x) { await aviso('No se cargó el componente para crear el Excel (SheetJS).'); return; }
     const f = filasDetalleXl([{ x, filas: filasDetXl() }]); if (!f.length) { await aviso('No hay filas para descargar.'); return; }
-    const wb = X.utils.book_new(); hojaXl(X, wb, 'Detalle', f, [14, 22, 14, 12, 40, 14, 12, 10, 24, 60, 50, 14]);
+    const wb = X.utils.book_new(); hojaXl(X, wb, 'Detalle', f, [14, 22, 14, 12, 40, 14, 12, 10, 24, 60, 50, 14, 34]);
     descargar(new Blob([X.write(wb, { bookType: 'xlsx', type: 'array' })], { type: MIME_XLSX }), 'PNF-' + x.id.replace('/', '-') + '.xlsx'); toast('Excel descargado (' + n0(f.length) + ' filas)');
   });
   const MINI_XL = {
@@ -2041,7 +2056,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
       Object.keys(D.oficios).forEach(e => {
         const o = D.oficios[e], f = mapa[e];
         if (f) { res.enBandeja++; o.llegada = f.ingreso || o.llegada; if (o.sgd === 'Respondido') { o.sgd = 'Devuelto'; o.atendido = false; res.devueltos++; o.sgdTxt = 'volvió a la bandeja (había sido respondido el ' + (o.respondido || '—') + ')'; } else if (o.sgd !== 'Devuelto' && o.sgd !== 'Por despachar') { o.sgd = 'Pendiente'; o.sgdTxt = ''; } o.despachoClic = ''; }
-        else if (o.sgd !== 'Respondido' && siResp) { o.sgd = 'Respondido'; o.respondido = hoy; o.sgdTxt = 'ya no está en la bandeja (verificado el ' + hoy + ')'; res.respondidos++; }
+        else if (o.sgd !== 'Respondido' && siResp) { anotarRespuesta(o, 'verificacion'); o.sgd = 'Respondido'; o.sgdTxt = 'ya no está en la bandeja (verificado el ' + hoy + ')'; res.respondidos++; }
         o.chk = new Date().toISOString();
       });
       D.chkAt = new Date().toISOString(); D.chkRes = res;
@@ -2061,7 +2076,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     const aviso2 = o.sgd === 'Devuelto' ? `<div class="note mal" style="margin:8px 0 0">⚠ Volvió a tu bandeja después de responderlo (${esc(o.respondido || '—')}). PNF solo avisa, no bloquea.${htmlComentario(o.exp)}</div>` : o.sgd === 'Respondido' ? '<div class="note" style="margin:8px 0 0">Ya figura respondido. Si lo envías otra vez, será una respuesta adicional.</div>' : '';
     const lleva = o.sgd === 'Respondido' ? esc(o.sgdTxt || '') : 'llegó el ' + esc(o.llegada || o.fechaDoc || '—') + ' · lleva ' + plazoTxt(diasDe(o));
     return roBanner() + barraOficio(true) + '<div class="g2"><div>' +
-      frame('Estado del expediente en el SGD', `<span class="estado ${claseEstado(o.sgd)}">${esc(o.sgd)}</span> ${lleva} <span style="font-size:11px">· verificado ${esc(cuando(o.chk))}</span>${aviso2}${o.sgd === 'Por despachar' ? `<div class="note ${memoViejo(o.exp) ? 'mal' : 'warn'}" style="margin:8px 0 0">${memoViejo(o.exp) ? '⚠ El memo preparado en el SGD quedó <b>antiguo</b>: cambiaste algo después. Créalo de nuevo y elimina el anterior en el SGD.' : '📤 Preparado en el SGD' + (o.preparado ? ' el ' + esc(cuando(o.preparado)) : '') + ': solo falta pulsar «Despachar».'}${t ? `<div class="row" style="margin-top:6px">${memoViejo(o.exp) ? '' : btn('Ir a despachar', 'data-a="ir-despachar" data-id="' + esc(o.exp) + '"', 'def peq')}${btn('Crear el memo de nuevo', 'data-a="crear-nuevo" data-id="' + esc(o.exp) + '"', memoViejo(o.exp) ? 'def peq' : 'peq')}${btn('Descartar…', 'data-a="descartar-prep" data-id="' + esc(o.exp) + '"', 'peq')}</div>` : ''}</div>` : ''}`) +
+      frame('Estado del expediente en el SGD', `<span class="estado ${claseEstado(o.sgd)}">${esc(o.sgd)}</span> ${lleva} <span style="font-size:11px">· verificado ${esc(cuando(o.chk))}</span>${aviso2}${histResp(o)}${o.sgd === 'Por despachar' ? `<div class="note ${memoViejo(o.exp) ? 'mal' : 'warn'}" style="margin:8px 0 0">${memoViejo(o.exp) ? '⚠ El memo preparado en el SGD quedó <b>antiguo</b>: cambiaste algo después. Créalo de nuevo y elimina el anterior en el SGD.' : '📤 Preparado en el SGD' + (o.preparado ? ' el ' + esc(cuando(o.preparado)) : '') + ': solo falta pulsar «Despachar».'}${t ? `<div class="row" style="margin-top:6px">${memoViejo(o.exp) ? '' : btn('Ir a despachar', 'data-a="ir-despachar" data-id="' + esc(o.exp) + '"', 'def peq')}${btn('Crear el memo de nuevo', 'data-a="crear-nuevo" data-id="' + esc(o.exp) + '"', memoViejo(o.exp) ? 'def peq' : 'peq')}${btn('Descartar…', 'data-a="descartar-prep" data-id="' + esc(o.exp) + '"', 'peq')}</div>` : ''}</div>` : ''}`) +
       frame('Memo a adjuntar', lista ? `<span class="estado e-v">memo listo</span><span class="pdfi" data-a="pdf-ver" title="Previsualizar el memo">PDF</span>${esc(nombreMemo(o))}.pdf <span style="font-size:11px;color:#555">(clic en el ícono para previsualizar · el PDF se genera justo antes de enviar)</span>` : `<span class="estado e-r">Falta confirmar ${c.n - c.ok} bloque(s) del análisis</span> ${btn('Ir al análisis', 'data-go="analisis"', 'peq')}`) +
       frame('Se rellenará así (valores de Configuración › SGD)', `<dl class="kv" style="grid-template-columns:170px minmax(0,1fr)">${dd('Tipo de respuesta', esc(F.tipoResp))}${dd('Tipo de documento', esc(F.tipoDoc))}${dd('Tipo de materia', esc(F.tipoMateria))}${dd('Materia', '<div style="max-height:34px;overflow:hidden" data-tip="' + esc(o.ant) + '">' + esc(o.ant) + '</div>')}${dd('Ciudad', esc(F.ciudad))}${dd('Actos con efecto sobre terceros', esc(F.actos))}${dd('Visador', esc(v.nombre) + ' (' + esc(v.usuario) + ')')}${dd('Firmante', esc(f.nombre) + ' (' + esc(f.usuario) + ')')}${dd('Distribución', 'Mis Listas › «' + esc(C.listaDist) + '»')}</dl>`) + '</div><div>' +
       frame('Enviar', `<div class="row">${btn('Enviar en SGD', 'data-a="sgd-enviar"' + (lista && t && !RUN ? '' : ' disabled'), 'def')}${btn('Verificar bandeja', 'data-a="verif"' + (t ? '' : ' disabled'), 'peq')}</div><div style="font-size:11.5px;margin-top:8px">Al pulsarlo, esta ventana se contrae para que veas el SGD y los pasos se van marcando en un recuadro abajo a la derecha. Al final «Despachar» queda resaltado con líneas segmentadas: lo pulsas tú y PNF detecta que el expediente quedó respondido. ${t ? '' : '<br><b>Solo el titular (' + esc(R.titular) + ') puede enviar al SGD.</b>'}</div>`) + '</div></div>' +
@@ -2162,7 +2177,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     const r = await dialogo('Expediente no encontrado', `<div><b>${esc(ex)}</b> no está en tu bandeja.</div>`, [['reint', 'Reintentar', true], ['desp', 'Ya despachado'], ['no', 'Cancelar']]);
     if (r === 'reint') { RUN.estado = 'corriendo'; RUN.paso = 0; saveRun(); tarjeta(); return faseBandeja(); }
     if (r === 'desp') {
-      const o = D.oficios[ex]; if (o) { o.sgd = 'Respondido'; o.respondido = hoyTxt(); o.sgdTxt = 'marcado como despachado a mano el ' + hoyTxt() + ' ' + hh() + ' (no estaba en la bandeja)'; try { await guardar('expediente ' + ex + ' marcado como despachado'); } catch (x) { /* queda en este computador */ } }
+      const o = D.oficios[ex]; if (o) { anotarRespuesta(o, 'manual'); o.sgd = 'Respondido'; o.sgdTxt = 'marcado como despachado a mano el ' + hoyTxt() + ' ' + hh() + ' (no estaba en la bandeja)'; try { await guardar('expediente ' + ex + ' marcado como despachado'); } catch (x) { /* queda en este computador */ } }
       cancelarRun(true); toast('✔ ' + ex + ' quedó marcado como despachado.'); throw new Error('detenido: marcado como despachado');
     }
     cancelarRun(); throw new Error('detenido: cancelado');
@@ -2334,7 +2349,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
   async function marcarDespachado() {
     if (!RUN) return;
     const ex = RUN.exp; RUN.estado = 'listo'; RUN.paso = RUN.modo === 'despachar' ? 3 : 9; RUN.msg = '✔ Despachado. El expediente quedó como respondido.'; saveRun(); tarjeta();
-    try { const o = D.oficios[ex]; if (o) { o.sgd = 'Respondido'; o.respondido = hoyTxt(); o.sgdTxt = 'despachado el ' + hoyTxt() + ' ' + hh(); o.despachoClic = new Date().toISOString(); o.memoOk = true; await guardar('expediente ' + ex + ' respondido'); } } catch (e) { /* se confirma al verificar */ }
+    try { const o = D.oficios[ex]; if (o) { anotarRespuesta(o, 'pnf'); o.sgd = 'Respondido'; o.sgdTxt = 'despachado el ' + hoyTxt() + ' ' + hh(); o.despachoClic = new Date().toISOString(); o.memoOk = true; await guardar('expediente ' + ex + ' respondido'); } } catch (e) { /* se confirma al verificar */ }
   }
   function cancelarRun(cierra) { const ya = RUN && (RUN.estado === 'listo' || RUN.estado === 'comprobando'); RUN = null; saveRun(); tarjeta(); const h = document.getElementById('pnf-hl'); if (h) h.remove(); ocultarVentana(false); if (!cierra && !ya) toast('Envío cancelado'); render(); }
 
@@ -2359,6 +2374,6 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     if (esTit() && S.ofrecer) { await adoptar(); render(); }
     iniciarSondeo();
   }
-  if (W.__PNF_TEST) W.__PNF = { S, L, get R() { return R; }, set R(v) { R = v; }, get D() { return D; }, set D(v) { D = v; }, get V() { return V; }, FS, root, render, guardar, guardarRoles, sincronizar, conectar, elegirCarpeta, verificarBandeja, enviarSGD, filasBandeja, leerBandejaCompleta, correrRun, reanudarRun, cancelarRun, paginaSGD, get RUN() { return RUN; }, set RUN(v) { RUN = v; }, aplicarReglas, restaurarCopia, respaldoAntes, quitarOficio, leerComentarioPagina, capturarComentario, comentarioRechazo, previoPDF, avisoYaCargado, loginActivo, esperarSesion, firmaMemo, memoViejo, descartarPreparacion, comprobarDespacho, dudaLectura, sugerir, conteo, textoAn, hojaMemo, paginasMemo, memoPDF, memoWord, nombreMemo, XL, consultaXl, indiceXl, exportarXl, abrirExportarXl, cuerpoExportarXl, abrirDetalleXl, filasDetXl, copiarDetXl, exportarDetXl, leerAportes, escribirAporte, procesarBuzon, agregarOficioSupervisor, incorporarOficio, descargarMemo, accionAnalisis, vAnalisis, vMemo, vExcel, vSup, leerArchivo, cargarArchivos, agregarPend, descartarPend, errTxt, comparar, agrupar, filasOf, renderTabla, leerExpediente, leerDocumento, leerEncabezado, filasNormal, lineasPagina, lector, PDFS, cbAbrir, quitarOficio, corregirDatos, entradaPend, leerSesionSGD, verificarSesion, mismoNombre, candidatosPorNombre, guiaCarpeta, alertas, esTit, esAdm, pinOk, cmpVer, aplicarTraspaso, cargarDeCarpeta, copiaSeguridad, escribirDatos, iniciarSondeo, minimizar, restaurar, actualizar, identificar, VERSION };
+  if (W.__PNF_TEST) W.__PNF = { S, L, get R() { return R; }, set R(v) { R = v; }, get D() { return D; }, set D(v) { D = v; }, get V() { return V; }, FS, root, render, guardar, guardarRoles, sincronizar, conectar, elegirCarpeta, verificarBandeja, enviarSGD, filasBandeja, leerBandejaCompleta, correrRun, reanudarRun, cancelarRun, paginaSGD, get RUN() { return RUN; }, set RUN(v) { RUN = v; }, aplicarReglas, anotarRespuesta, respuestasDe, restaurarCopia, respaldoAntes, quitarOficio, leerComentarioPagina, capturarComentario, comentarioRechazo, previoPDF, avisoYaCargado, loginActivo, esperarSesion, firmaMemo, memoViejo, descartarPreparacion, comprobarDespacho, dudaLectura, sugerir, conteo, textoAn, hojaMemo, paginasMemo, memoPDF, memoWord, nombreMemo, XL, consultaXl, indiceXl, exportarXl, abrirExportarXl, cuerpoExportarXl, abrirDetalleXl, filasDetXl, copiarDetXl, exportarDetXl, leerAportes, escribirAporte, procesarBuzon, agregarOficioSupervisor, incorporarOficio, descargarMemo, accionAnalisis, vAnalisis, vMemo, vExcel, vSup, leerArchivo, cargarArchivos, agregarPend, descartarPend, errTxt, comparar, agrupar, filasOf, renderTabla, leerExpediente, leerDocumento, leerEncabezado, filasNormal, lineasPagina, lector, PDFS, cbAbrir, quitarOficio, corregirDatos, entradaPend, leerSesionSGD, verificarSesion, mismoNombre, candidatosPorNombre, guiaCarpeta, alertas, esTit, esAdm, pinOk, cmpVer, aplicarTraspaso, cargarDeCarpeta, copiaSeguridad, escribirDatos, iniciarSondeo, minimizar, restaurar, actualizar, identificar, VERSION };
   iniciar();
 })();
