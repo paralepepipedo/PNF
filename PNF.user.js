@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PNF · Respuesta a oficios de Fiscalización
 // @namespace    pnf.seremitt
-// @version      0.4.17
+// @version      0.4.18
 // @description  Responde los oficios de Fiscalización desde el SGD: lee el oficio, arma el análisis técnico y el memo, y lo envía. Ventana, configuración, respaldo, usuarios, alertas, lectura de oficios, análisis técnico, memo, Excel y aportes de supervisores.
 // @match        https://sgd.mtt.cl/*
 // @noframes
@@ -24,7 +24,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '0.4.17';
+  const VERSION = '0.4.18';
   const URL_ACTUALIZAR = 'https://raw.githubusercontent.com/paralepepipedo/PNF/main/PNF.user.js'; // debe coincidir con @updateURL
   const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (window.top !== window.self || document.getElementById('pnf-host')) return;
@@ -308,7 +308,7 @@
       else A.push(['warn', `📤 <b>${esc(e)}</b> está preparado en el SGD${dt.oficios[e].preparado ? ' (' + esc(cuando(dt.oficios[e].preparado)) + ')' : ''} y <b>falta pulsar «Despachar»</b>. ` + (t ? bt('Ir a despachar', 'data-a="ir-despachar" data-id="' + esc(e) + '"', 'def') + ' ' + crear('') + ' ' + quitar : '')]);
     });
     alertasAportes(A);
-    devueltos().forEach(e => { const o = datos().oficios[e], id = 'data-id="' + esc(e) + '"'; A.push(['mal', `⚠ <b>${esc(e)}</b> fue <b>DEVUELTO</b>: volvió a la bandeja (se había respondido el ${esc(o.respondido || '—')}). ` + (mioParaAvisar(o) ? bt(t ? 'Corregir y reenviar' : 'Ver el análisis', 'data-a="corregir-reenviar" ' + id, 'def') + ' ' + bt('Ya lo reenvié', 'data-a="ya-reenvie" ' + id) + (o.devKey ? ' ' + bt('No fue devuelto', 'data-a="no-devuelto" ' + id) : '') + (t ? ' ' + bt('Marcar atendido', 'data-a="atend" ' + id) : '') : '') + htmlComentario(e)]); });
+    devueltos().forEach(e => { const o = datos().oficios[e], id = 'data-id="' + esc(e) + '"'; A.push(['mal', `⚠ <b>${esc(e)}</b> fue <b>DEVUELTO</b>: volvió a la bandeja (se había respondido el ${esc(o.respondido || '—')}). ` + (mioParaAvisar(o) ? bt(t ? 'Corregir y reenviar' : 'Ver el análisis', 'data-a="corregir-reenviar" data-tipf="' + (t ? 'Abre el análisis para corregirlo y volver a enviar' : 'Abre el análisis de este oficio') + '" ' + id, 'def') + ' ' + bt('Ya lo reenvié', 'data-a="ya-reenvie" data-tipf="Lo reenviaste por tu cuenta: comprueba la bandeja y lo deja «Respondido»" ' + id) + (o.devKey ? ' ' + bt('No fue devuelto', 'data-a="no-devuelto" data-tipf="Volvió por otro motivo (por ejemplo, una copia): regresa a «Respondido»" ' + id) : '') : '') + htmlComentario(e)]); });
     if (t) S.aportes.filter(a => a.tipo === 'oficio' && estAp(a.id) === 'incorporado' && !(L.vistos || {})[a.id] && (dt.oficios || {})[a.exp]).forEach(a => A.push(['inf', `➕ <b>${esc(a.de)}</b> agregó el oficio <b>${esc(a.exp)}</b> (${esc(cuando(a.hora))}). Ya está en tu tabla, marcado con ＋ «Agregado por ${esc(a.de)}». ` + bt('Entendido', 'data-a="vis" data-id="' + esc(a.id) + '"', 'peq')]));
     return A;
   }
@@ -906,7 +906,6 @@ table.t tr.fl th { background:#f4f3ef; padding:2px 3px; border-color:#ddd #bbb #
       case 'ir-despachar': S.exp = d.id; S.sel = d.id; await enviarSGD('ir'); break;
       case 'crear-nuevo': S.exp = d.id; S.sel = d.id; await enviarSGD('nuevo'); break;
       case 'verif': await verificarBandeja(); break;
-      case 'atend': if (D.oficios[d.id]) { D.oficios[d.id].atendido = true; await guardar('aviso atendido'); } break;
       case 'run-sigue': if (RUN) { RUN.estado = 'corriendo'; saveRun(); tarjeta(); try { await guardarFormulario(); } catch (x) { /* ya informado */ } } break;
       case 'run-reintenta': if (RUN) { RUN.reintento = true; saveRun(); await correrRun(); } break;
       case 'run-cancela': cancelarRun(); break;
@@ -2206,7 +2205,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     } catch (e) { await aviso('No se pudo verificar la bandeja: ' + esc(e.message || String(e))); }
     finally { S.verif = false; render(); }
   }
-  const devueltos = () => Object.keys(datos().oficios || {}).filter(e => datos().oficios[e].sgd === 'Devuelto' && !datos().oficios[e].atendido);
+  const devueltos = () => Object.keys(datos().oficios || {}).filter(e => datos().oficios[e].sgd === 'Devuelto');
 
   /* — pantalla «Respuesta en SGD» — */
   const PASOS = ['Bandeja de entrada: filtrar por el expediente y abrirlo', 'Expediente: «Adjuntar respuesta» › Documento para firma (sólo PDF)', 'Formulario: tipo de documento, tipo de materia, materia, ciudad y actos con efecto sobre terceros', 'Adjuntar el PDF del memo (Agregar › archivo › Adjuntar)', 'Visador: Modificar › buscar usuario › Agregar › Volver', 'Firmante: Modificar › buscar usuario › Agregar › Volver', 'Distribución: Agregar › Mis Listas › lista guardada (y el grupo adicional) › Volver', 'Guardar', 'DESPACHAR — este clic es siempre tuyo'];
@@ -2366,11 +2365,56 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     if (mios.length > 1) falla('Hay ' + mios.length + ' memos iguales en estado CREADO en este expediente (¿se envió dos veces?). Elimina el que sobre en el SGD y vuelve a intentar.');
     RUN.fase = 'despachar'; RUN.paso = 2; saveRun(); tarjeta(); await faseDespachar();
   }
+  // Memos que ya están en el expediente con la misma Materia (el ANT.), de cualquier persona. Columnas de «Documentos en Trámite»:
+  // … Fecha | Materia | Tipo | Emisor | Destinatario | Formato | Estado | Acción … (se ubican a partir de la celda «Memorándum»)
+  function memosPrevios(filas, ant) {
+    const clave = norm(ant || '').slice(0, 60), out = [];
+    for (let f = 0; f < filas.length; f++) {
+      const c = []; for (let k = 0; k < filas[f].children.length; k++) c.push(String(filas[f].children[k].innerText || '').replace(/\s+/g, ' ').trim());
+      let i = -1; for (let k = 1; k < c.length && i < 0; k++) if (norm(c[k]) === 'MEMORANDUM') i = k;
+      if (i < 0 || (clave.length >= 10 && norm(c[i - 1]).indexOf(clave) < 0)) continue;
+      out.push({ fecha: c[i - 2] || '', emisor: (c[i + 1] || '').split(' - ')[0], estado: (c[i + 4] || '').toUpperCase() || 'SIN ESTADO' });
+    }
+    return out;
+  }
+  // true = seguir creando el memo. Si ya hay uno (o no se puede saber), se avisa y decide la persona
+  async function revisarMemosPrevios() {
+    const id = RUN.id, ex = RUN.exp, sigue = () => !!RUN && RUN.id === id;
+    msgRun('Revisando si el expediente ya tiene un memo…');
+    const filas = await esperar(() => { const r = qa('tr.rich-subtable-row').filter(tr => tr.children.length >= 10); return r.length ? r : null; }, 15000);
+    if (!sigue()) return false;
+    const memos = filas ? memosPrevios(filas, RUN.ant) : null;
+    if (memos && !memos.length) return true;
+    const ses = leerSesionSGD(), hay = est => !!memos && memos.some(m => m.estado === est);
+    const mios = memos ? memos.filter(m => m.estado === 'CREADO' && (!ses || mismoNombre(ses.nombre, m.emisor))) : [];
+    msgRun('Responde la pregunta de PNF para seguir.');
+    let html, titulo, botones;
+    if (!memos) {
+      titulo = 'No pude revisar el expediente';
+      html = `<div>No veo la lista de documentos de <span class="exp">${esc(ex)}</span>, así que no sé si ya tiene un memo.</div>`;
+      botones = [['no', 'No crear', true], ['crear', 'Crear igual']];
+    } else {
+      titulo = 'Ya hay un memo en el expediente';
+      html = `<div><span class="exp">${esc(ex)}</span> ya tiene ${memos.length === 1 ? 'un memo' : memos.length + ' memos'} con esta misma Materia:</div><ul style="margin:6px 0 0;padding-left:20px;line-height:1.5">${memos.map(m => `<li>Memorándum · <b>${esc(m.estado)}</b> · ${esc(m.emisor)}${m.fecha ? ' · ' + esc(m.fecha) : ''}</li>`).join('')}</ul>`
+        + (hay('RECHAZADO') ? '<div class="note warn" style="margin-top:8px"><b>Rechazado:</b> con «No crear» te quedas en el expediente para usar «Revisar rechazo» y corregirlo.</div>' : '')
+        + (hay('CREADO') ? '<div class="note warn" style="margin-top:8px"><b>Creado:</b> todavía no se ha despachado. Si creas otro, elimina en el SGD el que sobre.</div>' : '')
+        + (hay('FIRMADO') ? '<div class="note warn" style="margin-top:8px"><b>Firmado:</b> el expediente ya tiene una respuesta firmada con esta Materia.</div>' : '');
+      botones = [['no', 'No crear', true]].concat(mios.length === 1 ? [['ir', 'Ir a despachar ese']] : [], [['crear', 'Crear uno nuevo igual']]);
+    }
+    const r = await dialogo(titulo, html, botones);
+    if (!sigue()) return false;
+    if (r === 'crear') return true;
+    if (r === 'ir') { RUN.modo = 'despachar'; RUN.firma = ''; RUN.paso = 1; saveRun(); tarjeta(); await faseVerDespachar(); return false; }
+    cancelarRun(true); minimizar(); toast('No se creó ningún memo de ' + ex);
+    return false;
+  }
   async function faseVer() {
     if (RUN.modo === 'despachar') return faseVerDespachar();
     msgRun('Abriendo «Adjuntar respuesta»…');
     const boton = await esperar(() => q1('#panelDocumentoOriginal_header a.buttonright'), 20000); if (!boton) falla('No encontré el botón «Adjuntar respuesta» en el expediente.');
     if (!document.body.innerText.includes(RUN.exp)) falla('El expediente abierto no es ' + RUN.exp + '. Cancelo para no equivocarme.');
+    if (!(await revisarMemosPrevios())) return;
+    msgRun('Abriendo «Adjuntar respuesta»…');
     boton.click();
     const sel = await esperar(() => { const s = q1('#panelCrearRespuestaContainer select'); return s && visible(s) ? s : null; }, 10000); if (!sel) falla('No se abrió la ventana «Adjuntar respuesta».');
     RUN.fase = 'crear'; RUN.paso = 2; RUN.sub = 0; saveRun(); tarjeta();
@@ -2545,6 +2589,6 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     if (esTit() && S.ofrecer) { await adoptar(); render(); }
     iniciarSondeo();
   }
-  if (W.__PNF_TEST) W.__PNF = { distribucion, S, L, get R() { return R; }, set R(v) { R = v; }, get D() { return D; }, set D(v) { D = v; }, get V() { return V; }, FS, root, render, guardar, guardarRoles, sincronizar, conectar, elegirCarpeta, verificarBandeja, enviarSGD, filasBandeja, leerBandejaCompleta, correrRun, reanudarRun, cancelarRun, paginaSGD, get RUN() { return RUN; }, set RUN(v) { RUN = v; }, aplicarReglas, revisarBandejaVisible, despachoExterno, procesarEventos, aplicarEventosVista, yaReenviado, noFueDevuelto, remitente, historia, quitarMiAporte, editarMiAporte, anotarRespuesta, respuestasDe, restaurarCopia, respaldoAntes, quitarOficio, leerComentarioPagina, capturarComentario, comentarioRechazo, previoPDF, avisoYaCargado, loginActivo, esperarSesion, firmaMemo, memoViejo, descartarPreparacion, comprobarDespacho, dudaLectura, sugerir, conteo, textoAn, hojaMemo, paginasMemo, memoPDF, memoWord, nombreMemo, XL, consultaXl, indiceXl, exportarXl, abrirExportarXl, cuerpoExportarXl, abrirDetalleXl, filasDetXl, copiarDetXl, exportarDetXl, leerAportes, escribirAporte, procesarBuzon, agregarOficioSupervisor, incorporarOficio, descargarMemo, accionAnalisis, vAnalisis, vMemo, vExcel, vSup, leerArchivo, cargarArchivos, agregarPend, descartarPend, errTxt, comparar, agrupar, filasOf, renderTabla, leerExpediente, leerDocumento, leerEncabezado, filasNormal, lineasPagina, lector, PDFS, cbAbrir, quitarOficio, corregirDatos, entradaPend, leerSesionSGD, verificarSesion, mismoNombre, candidatosPorNombre, guiaCarpeta, alertas, esTit, esAdm, pinOk, cmpVer, aplicarTraspaso, cargarDeCarpeta, copiaSeguridad, escribirDatos, iniciarSondeo, minimizar, restaurar, actualizar, identificar, VERSION };
+  if (W.__PNF_TEST) W.__PNF = { distribucion, alertas, memosPrevios, S, L, get R() { return R; }, set R(v) { R = v; }, get D() { return D; }, set D(v) { D = v; }, get V() { return V; }, FS, root, render, guardar, guardarRoles, sincronizar, conectar, elegirCarpeta, verificarBandeja, enviarSGD, filasBandeja, leerBandejaCompleta, correrRun, reanudarRun, cancelarRun, paginaSGD, get RUN() { return RUN; }, set RUN(v) { RUN = v; }, aplicarReglas, revisarBandejaVisible, despachoExterno, procesarEventos, aplicarEventosVista, yaReenviado, noFueDevuelto, remitente, historia, quitarMiAporte, editarMiAporte, anotarRespuesta, respuestasDe, restaurarCopia, respaldoAntes, quitarOficio, leerComentarioPagina, capturarComentario, comentarioRechazo, previoPDF, avisoYaCargado, loginActivo, esperarSesion, firmaMemo, memoViejo, descartarPreparacion, comprobarDespacho, dudaLectura, sugerir, conteo, textoAn, hojaMemo, paginasMemo, memoPDF, memoWord, nombreMemo, XL, consultaXl, indiceXl, exportarXl, abrirExportarXl, cuerpoExportarXl, abrirDetalleXl, filasDetXl, copiarDetXl, exportarDetXl, leerAportes, escribirAporte, procesarBuzon, agregarOficioSupervisor, incorporarOficio, descargarMemo, accionAnalisis, vAnalisis, vMemo, vExcel, vSup, leerArchivo, cargarArchivos, agregarPend, descartarPend, errTxt, comparar, agrupar, filasOf, renderTabla, leerExpediente, leerDocumento, leerEncabezado, filasNormal, lineasPagina, lector, PDFS, cbAbrir, quitarOficio, corregirDatos, entradaPend, leerSesionSGD, verificarSesion, mismoNombre, candidatosPorNombre, guiaCarpeta, alertas, esTit, esAdm, pinOk, cmpVer, aplicarTraspaso, cargarDeCarpeta, copiaSeguridad, escribirDatos, iniciarSondeo, minimizar, restaurar, actualizar, identificar, VERSION };
   iniciar();
 })();
