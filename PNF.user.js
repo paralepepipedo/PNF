@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PNF · Respuesta a oficios de Fiscalización
 // @namespace    pnf.seremitt
-// @version      0.4.15
+// @version      0.4.16
 // @description  Responde los oficios de Fiscalización desde el SGD: lee el oficio, arma el análisis técnico y el memo, y lo envía. Ventana, configuración, respaldo, usuarios, alertas, lectura de oficios, análisis técnico, memo, Excel y aportes de supervisores.
 // @match        https://sgd.mtt.cl/*
 // @noframes
@@ -24,7 +24,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '0.4.15';
+  const VERSION = '0.4.16';
   const URL_ACTUALIZAR = 'https://raw.githubusercontent.com/paralepepipedo/PNF/main/PNF.user.js'; // debe coincidir con @updateURL
   const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (window.top !== window.self || document.getElementById('pnf-host')) return;
@@ -42,7 +42,7 @@
     if (Array.isArray(d.catalogo) && !d.catalogo.some(c => c.id === 'particular')) d.catalogo.unshift({ id: 'particular', t: 'Vehículo particular, no inscrito en el RNSTP', kw: ['folio:particular', 'folio:privado'] });   // datos guardados antes de la v0.4.8
     if (Array.isArray(d.catalogo) && !d.catalogo.some(c => c.id === 'nocursar')) d.catalogo.push({ id: 'nocursar', t: 'No se puede cursar infracción', kw: [] });   // datos guardados antes de la v0.4.5
     if (d.cfg) d.cfg.personas = arr(d.cfg.personas);
-    Object.keys(d.oficios || {}).forEach(e => { const o = d.oficios[e]; if (o.respuestas !== undefined) o.respuestas = arr(o.respuestas); o.bloques = arr(o.bloques); (Array.isArray(o.bloques) ? o.bloques : []).forEach(b => { b.items = arr(b.items); }); });
+    Object.keys(d.oficios || {}).forEach(e => { const o = d.oficios[e]; if (o.respuestas !== undefined) o.respuestas = arr(o.respuestas); if (o.devoluciones !== undefined) o.devoluciones = arr(o.devoluciones); if (o.aplicados !== undefined) o.aplicados = arr(o.aplicados); o.bloques = arr(o.bloques); (Array.isArray(o.bloques) ? o.bloques : []).forEach(b => { b.items = arr(b.items); }); });
     return d;
   }
   function normR(r) { r.admins = arr(r.admins); r.hist = arr(r.hist); return r; }
@@ -278,7 +278,7 @@
       } else if (v && v.rev > (V.rev || 0)) {
         const d = await leerJSON('PNF-datos.json'); if (d) { V = normD(Object.assign(datosNuevos(), d)); GMX.set('pnf.vista', V); }
       }
-      await leerAportes(); if (esTit()) await procesarBuzon();
+      await leerAportes(); if (esTit()) { await procesarBuzon(); await procesarEventos(); } else aplicarEventosVista();
       S.ultSync = Date.now();
     } catch (e) { S.errSync = e.message || String(e); }
     finally { S.sync = false; }
@@ -307,7 +307,7 @@
       else A.push(['warn', `📤 <b>${esc(e)}</b> está preparado en el SGD${dt.oficios[e].preparado ? ' (' + esc(cuando(dt.oficios[e].preparado)) + ')' : ''} y <b>falta pulsar «Despachar»</b>. ` + (t ? bt('Ir a despachar', 'data-a="ir-despachar" data-id="' + esc(e) + '"', 'def') + ' ' + crear('') + ' ' + quitar : '')]);
     });
     alertasAportes(A);
-    devueltos().forEach(e => A.push(['mal', `⚠ <b>${esc(e)}</b> volvió a la bandeja: ya lo habías respondido el ${esc(datos().oficios[e].respondido || '—')}, por eso figura como <b>DEVUELTO</b>. ` + (t ? bt('Corregir y reenviar', 'data-a="corregir-reenviar" data-id="' + esc(e) + '"', 'def') + ' ' + bt('Marcar atendido', 'data-a="atend" data-id="' + esc(e) + '"', 'peq') : '') + htmlComentario(e)]));
+    devueltos().forEach(e => { const o = datos().oficios[e], id = 'data-id="' + esc(e) + '"'; A.push(['mal', `⚠ <b>${esc(e)}</b> fue <b>DEVUELTO</b>: volvió a la bandeja (se había respondido el ${esc(o.respondido || '—')}). ` + (mioParaAvisar(o) ? bt(t ? 'Corregir y reenviar' : 'Ver el análisis', 'data-a="corregir-reenviar" ' + id, 'def') + ' ' + bt('Ya lo reenvié', 'data-a="ya-reenvie" ' + id) + (o.devKey ? ' ' + bt('No fue devuelto', 'data-a="no-devuelto" ' + id) : '') + (t ? ' ' + bt('Marcar atendido', 'data-a="atend" ' + id) : '') : '') + htmlComentario(e)]); });
     if (t) S.aportes.filter(a => a.tipo === 'oficio' && estAp(a.id) === 'incorporado' && !(L.vistos || {})[a.id] && (dt.oficios || {})[a.exp]).forEach(a => A.push(['inf', `➕ <b>${esc(a.de)}</b> agregó el oficio <b>${esc(a.exp)}</b> (${esc(cuando(a.hora))}). Ya está en tu tabla, marcado con ＋ «Agregado por ${esc(a.de)}». ` + bt('Entendido', 'data-a="vis" data-id="' + esc(a.id) + '"', 'peq')]));
     return A;
   }
@@ -630,19 +630,145 @@ table.t tr.fl th { background:#f4f3ef; padding:2px 3px; border-color:#ddd #bbb #
     $('#fab').title = 'PNF · ' + cp.v + ' vencido(s) · ' + cp.p + ' dentro del plazo' + (nd ? ' · ⚠ ' + nd + ' devuelto(s)' : '') + ' · arrastra para mover';
   }
   // Cada vez que un oficio se responde se anota fecha, hora y de dónde sale: despachado desde PNF, marcado a mano o detectado al verificar la bandeja (en ese caso la fecha real no se puede saber)
-  const ORIGEN_RESP = { pnf: 'despachado desde PNF', verificacion: 'detectado al verificar la bandeja (la fecha real del despacho no se puede saber)', manual: 'marcado a mano como despachado' };
+  const ORIGEN_RESP = { pnf: 'despachado desde PNF', sgd: 'despachado en el SGD', verificacion: 'detectado al verificar la bandeja (la fecha real del despacho no se puede saber)', manual: 'marcado a mano como despachado' };
   const respuestasDe = o => { if (Array.isArray(o.respuestas) && o.respuestas.length) return o.respuestas; return o.respondido ? [{ f: o.respondido, h: '', ts: o.despachoClic || '', origen: o.despachoClic ? 'pnf' : /a mano/.test(o.sgdTxt || '') ? 'manual' : 'verificacion' }] : []; };   // sin historial (oficios anteriores): se arma con lo que había
+  const fechaDe = d => pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + '/' + d.getFullYear();
+  const respuestaEn = (origen, iso) => { const d = iso ? new Date(iso) : new Date(), r = { f: fechaDe(d), h: hh(d), ts: d.toISOString(), origen }; if (origen !== 'verificacion') r.por = L.usuario; return r; };
   function anotarRespuesta(o, origen) {
-    const ahora = new Date(), r = { f: hoyTxt(), h: hh(ahora), ts: ahora.toISOString(), origen }, lst = respuestasDe(o), u = lst[lst.length - 1];
+    const r = respuestaEn(origen), lst = respuestasDe(o), u = lst[lst.length - 1];
     o.respondido = r.f;
     if (u && u.origen === origen && u.f === r.f && u.h === r.h) { o.respuestas = lst; return; }   // ya estaba anotada
     o.respuestas = lst.concat([r]);
   }
   const respLarga = r => r.f + (r.h ? ' ' + r.h : '') + (r.origen === 'verificacion' ? ' (detectado)' : r.origen === 'manual' ? ' (marcado a mano)' : '');
   const respCorta = r => (r.origen === 'verificacion' ? 'detectado ' : 'resp. ') + String(r.f).replace(/^(\d{2}\/\d{2}\/)\d{2}(\d{2})$/, '$1$2');
-  const respTip = o => respuestasDe(o).map(r => 'Respondido el ' + respLarga(r) + ' — ' + ORIGEN_RESP[r.origen]).join('\n');
-  const respExcel = o => { const l = respuestasDe(o).slice().reverse(); return l.length ? respLarga(l[0]) + (l.length > 1 ? ' · anterior: ' + l.slice(1).map(respLarga).join(' · ') : '') : ''; };
-  const histResp = o => { const l = respuestasDe(o); return l.length ? '<div style="font-size:11.5px;margin-top:6px">' + l.map(r => 'Respondido el ' + esc(respLarga(r)) + ' — ' + esc(ORIGEN_RESP[r.origen])).join('<br>') + '</div>' : ''; };
+  const devolucionesDe = o => (Array.isArray(o.devoluciones) ? o.devoluciones : []);
+  const devLarga = d => d.f + (d.h ? ' ' + d.h : '');
+  // todo lo que le pasó, en orden
+  const historia = o => { const l = respuestasDe(o).map(r => ({ ts: r.ts || '', t: 'Respondido el ' + respLarga(r) + ' — ' + ORIGEN_RESP[r.origen] })).concat(devolucionesDe(o).map(d => ({ ts: d.ts || '', t: 'Devuelto el ' + devLarga(d) + (d.origen === 'verificacion' ? ' — visto al verificar la bandeja' : ' — visto en la bandeja' + (d.por ? ' de ' + d.por : '')) }))); l.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0)); return l.map(x => x.t); };
+  const respTip = o => historia(o).join('\n');
+  const respExcel = o => { const l = respuestasDe(o).slice().reverse(), dv = devolucionesDe(o); return (l.length ? respLarga(l[0]) + (l.length > 1 ? ' · anterior: ' + l.slice(1).map(respLarga).join(' · ') : '') : '') + (dv.length ? ' · devuelto: ' + dv.map(devLarga).join(' · ') : ''); };
+  const histResp = o => { const l = historia(o); return l.length ? '<div style="font-size:11.5px;margin-top:6px">' + l.map(x => esc(x)).join('<br>') + '</div>' : ''; };
+  // quién lo envió (en los anteriores, quien lo cargó). Los cambios de devuelto o reenviado los puede hacer esa persona o el titular
+  const remitente = o => { const u = respuestasDe(o).slice(-1)[0]; return (u && u.por) || o.cargadoPor || ''; };
+  const mioParaAvisar = o => esTit() || (aporta() && L.usuario === remitente(o));
+  function marcarDevuelto(o, d) {
+    const cu = d.ts ? new Date(d.ts) : new Date();
+    o.respuestas = respuestasDe(o);   // se fija el historial anterior antes de cambiar el estado
+    o.sgd = 'Devuelto'; o.atendido = false; o.devKey = d.key || ''; if (d.ingreso) o.llegada = d.ingreso;
+    o.devoluciones = devolucionesDe(o).concat([{ f: fechaDe(cu), h: hh(cu), ts: cu.toISOString(), por: d.por || '', origen: d.origen || 'bandeja' }]);
+    o.sgdTxt = 'volvió a la bandeja (había sido respondido el ' + (o.respondido || '—') + ')';
+  }
+  function quitarDevolucion(o, key) { o.sgd = 'Respondido'; o.noDevuelto = key || o.devKey || ''; o.devKey = ''; o.devoluciones = devolucionesDe(o).slice(0, -1); o.sgdTxt = 'respondido (se descartó la devolución)'; }
+  function marcarRespondido(o, r) {
+    const lst = respuestasDe(o);
+    o.respuestas = lst.concat([r]); o.respondido = r.f; o.sgd = 'Respondido'; o.atendido = false; o.preparado = ''; o.devKey = '';
+    o.sgdTxt = (r.origen === 'manual' ? 'marcado a mano como despachado el ' : 'despachado el ') + r.f + ' ' + r.h;
+    if (r.origen === 'pnf' || r.origen === 'sgd') o.despachoClic = r.ts;
+    if (r.origen === 'pnf') o.memoOk = true;
+  }
+
+  /* — avisos de quien no es titular sobre devueltos y reenvíos: van a su archivo de aportes y el PNF del titular los aplica — */
+  const EVENTOS = ['dev', 'nodev', 'resp', 'coment'];
+  function aplicarEvento(o, a) {
+    const hechos = Array.isArray(o.aplicados) ? o.aplicados : []; if (hechos.indexOf(a.id) >= 0) return false;
+    const u = respuestasDe(o).slice(-1)[0], posterior = !!(u && u.ts && u.ts > (a.hora || ''));   // ya se volvió a responder después del aviso
+    if (a.tipo === 'dev') { if (o.sgd === 'Respondido' && !posterior && o.noDevuelto !== a.key) marcarDevuelto(o, { key: a.key, ingreso: a.ingreso, por: a.de, ts: a.hora, origen: 'bandeja' }); }
+    else if (a.tipo === 'nodev') { if (o.sgd === 'Devuelto' && !posterior) quitarDevolucion(o, a.key); else o.noDevuelto = a.key; }
+    else if (a.tipo === 'resp') { if (a.r && o.sgd !== 'Respondido' && !(u && u.ts && u.ts > a.r.ts)) marcarRespondido(o, a.r); }
+    else if (a.tipo === 'coment') { if (a.com) o.comentario = a.com; }
+    o.aplicados = hechos.concat([a.id]).slice(-40); return true;
+  }
+  const eventosNuevos = soloMios => S.aportes.filter(a => EVENTOS.indexOf(a.tipo) >= 0 && estAp(a.id) === 'nuevo' && (!soloMios || a.de === L.usuario)).sort((a, b) => (a.hora < b.hora ? -1 : 1));
+  // mientras el titular no los aplica, quien avisó ya los ve en su pantalla
+  function aplicarEventosVista() { if (esTit()) return; eventosNuevos(true).forEach(a => { const o = (V.oficios || {})[a.exp]; if (o) aplicarEvento(o, a); }); }
+  async function procesarEventos() {
+    if (!esTit()) return; const nuevos = eventosNuevos(false); if (!nuevos.length) return;
+    D.aporteEst = D.aporteEst || {};
+    nuevos.forEach(a => { const o = D.oficios[a.exp]; if (o) aplicarEvento(o, a); D.aporteEst[a.id] = 'aplicada'; });
+    await guardar('avisos recibidos sobre devueltos y reenvíos');
+  }
+  async function enviarEvento(ev) { await escribirAporte(Object.assign({ id: idAp(), hora: new Date().toISOString() }, ev)); aplicarEventosVista(); }
+
+  /* — devueltos: se reconocen al ver la bandeja (un expediente que ya figuraba «Respondido» y vuelve a estar ahí) — */
+  let mirando = false;
+  async function revisarBandejaVisible(doc) {
+    if (mirando || RUN || !L.usuario || (!doc && paginaSGD() !== 'bandeja')) return 0;
+    const filas = filasBandeja(doc || document); if (!filas) return 0;
+    const t = esTit(); if (!t && !(aporta() && S.carpeta === 'ok')) return 0;
+    const ofs = datos().oficios || {}, nuevos = [];
+    filas.forEach(f => {
+      const o = ofs[f.exp]; if (!o || o.sgd !== 'Respondido' || !mioParaAvisar(o)) return;
+      const u = respuestasDe(o).slice(-1)[0]; if (u && u.ts && Date.now() - new Date(u.ts).getTime() < 120000) return;   // recién despachado: el SGD puede no haberlo sacado todavía
+      const key = f.ingreso + ' ' + f.hora; if (o.noDevuelto === key || (L.noDev || {})[f.exp] === key) return;
+      if (!t && S.aportes.some(a => a.de === L.usuario && a.tipo === 'dev' && a.exp === f.exp && a.key === key)) return;
+      nuevos.push({ exp: f.exp, key, ingreso: f.ingreso });
+    });
+    if (!nuevos.length) return 0;
+    mirando = true;
+    try {
+      if (t) { nuevos.forEach(n => marcarDevuelto(D.oficios[n.exp], { key: n.key, ingreso: n.ingreso, por: L.usuario, origen: 'bandeja' })); await guardar('devuelto(s) visto(s) en la bandeja'); }
+      else for (let i = 0; i < nuevos.length; i++) await enviarEvento({ tipo: 'dev', exp: nuevos[i].exp, key: nuevos[i].key, ingreso: nuevos[i].ingreso });
+      toast('⚠ ' + nuevos.map(n => n.exp).join(', ') + ' volvió a la bandeja: quedó como DEVUELTO'); render();
+    } catch (e) { toast('No se pudo anotar el devuelto: ' + (e.message || e)); }
+    finally { mirando = false; }
+    return nuevos.length;
+  }
+  async function noFueDevuelto(ex) {
+    const o = (datos().oficios || {})[ex]; if (!o || o.sgd !== 'Devuelto' || !mioParaAvisar(o)) return;
+    if (await dialogo('No fue devuelto', `<div><span class="exp">${esc(ex)}</span> volverá a figurar como <b>Respondido</b> (por ejemplo, si solo te llegó una copia).</div>`, [['si', 'Sí, no fue devuelto', true], ['no', 'Cancelar']]) !== 'si') return;
+    const key = o.devKey; L.noDev = L.noDev || {}; L.noDev[ex] = key; saveL();
+    try { if (esTit()) { quitarDevolucion(D.oficios[ex], key); await guardar(ex + ' no fue devuelto'); } else await enviarEvento({ tipo: 'nodev', exp: ex, key }); }
+    catch (e) { await aviso('No se pudo anotar: ' + esc(e.message || String(e))); }
+    render();
+  }
+  // «Ya lo reenvié»: para cuando PNF no vio el clic en «Despachar» (por ejemplo, desde otro computador)
+  async function yaReenviado(ex) {
+    const o = (datos().oficios || {})[ex]; if (!o || o.sgd !== 'Devuelto' || !mioParaAvisar(o)) return;
+    ocupado('Comprobando tu bandeja…', ex);
+    let filas = null; try { filas = W.__PNF_BANDEJA ? await W.__PNF_BANDEJA() : await bandejaEnMarco(); } catch (e) { filas = null; } finally { libre(); }
+    if (filas && filas.some(f => f.exp === ex)) return aviso('<span class="exp">' + esc(ex) + '</span> <b>todavía está en tu bandeja</b>: no lo marco como reenviado.');
+    if ((!filas || !filas.length || filas.incompleta) && await dialogo('No pude comprobar la bandeja', `<div>No pude confirmar que <span class="exp">${esc(ex)}</span> haya salido de tu bandeja. ¿Marcarlo igual como reenviado?</div>`, [['si', 'Marcar igual'], ['no', 'Cancelar', true]]) !== 'si') return;
+    try { if (esTit()) { marcarRespondido(D.oficios[ex], respuestaEn('manual')); await guardar(ex + ' marcado como reenviado'); } else await enviarEvento({ tipo: 'resp', exp: ex, r: respuestaEn('manual') }); toast(ex + ' quedó como Respondido'); }
+    catch (e) { await aviso('No se pudo anotar: ' + esc(e.message || String(e))); }
+    render();
+  }
+  // «Despachar» pulsado directamente en el SGD (sin pasar por PNF): se comprueba y se registra
+  function despachoExterno(doc) {
+    if (RUN || !L.usuario) return false;
+    const m = (((doc || document).body || {}).textContent || '').match(/N[º°o]?\.?\s*Expediente\s*(E\d{1,9}\/\d{4})/i); if (!m) return false;
+    const o = (datos().oficios || {})[m[1]]; if (!o || o.sgd === 'Respondido' || !mioParaAvisar(o)) return false;
+    if (!esTit() && S.carpeta !== 'ok') { toast('Conecta la carpeta de respaldo para que se registre el envío de ' + m[1]); return false; }
+    RUN = { id: idAp(), exp: m[1], modo: 'externo', fase: 'despachar', paso: 0, sub: 0, estado: 'comprobando', msg: '', ts: Date.now(), clic: new Date().toISOString() };
+    saveRun(); tarjeta(); comprobarDespacho(); return true;
+  }
+
+  /* — «Mis aportes»: quitar o editar los propios — */
+  async function cambiarMiAporte(id, cambiar) {
+    const n = 'aportes-' + L.usuario + '.json', t = await FS.leer(n); if (!t) throw new Error('No encontré tu archivo de aportes.');
+    const j = JSON.parse(t); j.items = arr(j.items); let k = -1; for (let i = 0; i < j.items.length; i++) if (j.items[i].id === id) k = i;
+    if (k < 0) throw new Error('Ese aporte ya no está en tu archivo.');
+    if (cambiar) cambiar(j.items[k]); else j.items.splice(k, 1);
+    await FS.escribir(n, jsonStr(j)); delete apCache[n]; await leerAportes();
+  }
+  async function quitarMiAporte(id) {
+    const a = S.aportes.find(x => x.id === id && x.de === L.usuario); if (!a) return;
+    const enBuzon = a.tipo === 'oficio' && estAp(a.id) === 'nuevo';
+    if (await dialogo('Quitar aporte', `<div>¿Quitar este aporte de <span class="exp">${esc(a.exp)}</span> de tu lista? No cambia la tabla de ${esc(R.titular)}.</div>${enBuzon ? '<div class="note warn" style="margin-top:8px">Todavía está en el buzón: también se borra el PDF y ' + esc(R.titular) + ' no lo recibirá.</div>' : ''}`, [['si', 'Quitar'], ['no', 'Cancelar', true]]) !== 'si') return;
+    try { await cambiarMiAporte(id, null); if (enBuzon && a.pdf) { try { await FS.borrar(a.pdf, 'buzon'); } catch (x) { /* ya no estaba */ } } toast('Aporte quitado'); }
+    catch (e) { await aviso('No se pudo quitar: ' + esc(e.message || String(e))); }
+    render();
+  }
+  async function editarMiAporte(id) {
+    const a = S.aportes.find(x => x.id === id && x.de === L.usuario); if (!a || (a.tipo !== 'obs' && a.tipo !== 'sug') || estAp(a.id) !== 'nuevo') return;
+    const sug = a.tipo === 'sug';
+    const r = await dialogo(sug ? 'Editar sugerencia' : 'Editar observación', `<div style="margin-bottom:6px"><span class="exp">${esc(a.exp)}</span> · bloque <b>${a.fila + 1}</b></div>${sug ? `<select id="apCat" style="width:100%">${catalogo().filter(x => !x.dejar).map(x => `<option value="${esc(x.id)}" ${x.id === a.cat ? 'selected' : ''}>${esc(x.t)}</option>`).join('')}</select>` : ''}<textarea id="apTxt" style="width:100%;min-height:70px;margin-top:6px">${esc(a.txt || '')}</textarea>`, [['ok', 'Guardar', true], ['no', 'Cancelar']], x => (x === 'ok' && !sug && !valor('#apTxt') ? 'Escribe la observación.' : null));
+    if (r !== 'ok') return;
+    const txt = valor('#apTxt'), cat = sug ? valor('#apCat') : undefined;
+    try { await cambiarMiAporte(id, it => { it.txt = txt; if (sug) it.cat = cat; it.hora = new Date().toISOString(); }); toast('Aporte actualizado'); }
+    catch (e) { await aviso('No se pudo editar: ' + esc(e.message || String(e))); }
+    render();
+  }
   const claseEstado = s => s === 'Pendiente' ? 'e-z' : s === 'Devuelto' ? 'e-a' : s === 'Por despachar' ? 'e-p' : 'e-v';
   function conteoPlazo() { const os = datos().oficios || {}; let v = 0, p = 0; Object.keys(os).forEach(e => { if (os[e].sgd === 'Respondido') return; if (diasDe(os[e]) >= R.dias) v++; else p++; }); return { v, p }; }
   function pintarEstado() {
@@ -824,7 +950,11 @@ table.t tr.fl th { background:#f4f3ef; padding:2px 3px; border-color:#ddd #bbb #
       case 'descartar-prep': await descartarPreparacion(d.id); break;
       case 'run-comprobar': await comprobarDespacho(); break;
       case 'run-si': if (RUN) await marcarDespachado(); break;
-      case 'run-nodesp': if (RUN) { const exN = RUN.exp; cancelarRun(true); toast(exN + ' sigue «Por despachar».'); } break;
+      case 'run-nodesp': if (RUN) { const exN = RUN.exp, ext = RUN.modo === 'externo'; cancelarRun(true); toast(exN + (ext ? ' no se marcó como respondido.' : ' sigue «Por despachar».')); } break;
+      case 'ya-reenvie': await yaReenviado(d.id); break;
+      case 'no-devuelto': await noFueDevuelto(d.id); break;
+      case 'mia-quitar': await quitarMiAporte(d.id); break;
+      case 'mia-editar': await editarMiAporte(d.id); break;
       case 'antiguo-ok': L.antiguoOk = S.ver ? S.ver.ts : ''; saveL(); render(); break;
       case 'lec-corregir': await corregirDatos(); break;
       case 'ver-pdf': await verPdf(); break;
@@ -1203,12 +1333,14 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     const ex = leerExpediente(pags), dc = leerDocumento(pags);
     return { exp: ex ? ex.exp : '', tipoDoc: dc.tipoDoc || '', numero: dc.numero || '' };
   });
+  const esMismoDoc = (a, b) => !!(a.numero && b.numero && igualTxt(a.numero) === igualTxt(b.numero) && (!a.tipoDoc || !b.tipoDoc || igualTxt(a.tipoDoc) === igualTxt(b.tipoDoc)));
   // devuelve 'seguir' (cargarlo igual), 'abrir' (abrir el que ya está) o 'no'
   async function avisoYaCargado(info) {
     const ya = D.oficios[info.exp]; if (!ya) return 'seguir';
     const otro = !!(ya.numero && info.numero && igualTxt(ya.numero) !== igualTxt(info.numero));
     const est = 'estado <b>' + esc(ya.sgd) + '</b>, análisis ' + nok(ya) + '/' + nbl(ya), abrir = ya.sgd === 'Devuelto' ? 'Abrirlo para corregir y reenviar' : 'Abrir el que ya está';
     if (otro) return dialogo('Es otro documento del mismo expediente', `<div><b>${esc(info.exp)}</b> ya está en la lista como ${esc(tdoc(ya))} ${esc(ya.numero)} (${est}).</div><div class="note warn" style="margin:8px 0 0">Este PDF es <b>otro documento</b> (${esc(info.tipoDoc || 'documento')} ${esc(info.numero)}). Cargarlo <b>reemplaza al anterior</b> y se pierde su análisis.</div>`, [['abrir', abrir, true], ['seguir', 'Reemplazar por este'], ['no', 'Cancelar']]);
+    if (esMismoDoc(ya, info)) return dialogo('Este oficio ya está cargado', `<div><b>${esc(info.exp)}</b> ya está en la lista (${esc(tdoc(ya))} ${esc(ya.numero)}; ${est}).</div>${ya.sgd === 'Devuelto' ? '<div style="margin-top:6px">Volvió a la bandeja: corrige el análisis o el PARA del memo y reenvíalo.</div>' : ''}<div class="note warn" style="margin:8px 0 0">El mismo documento <b>no se puede cargar dos veces</b>.</div>`, [['abrir', abrir, true], ['no', 'Cancelar']]);
     return dialogo('Este oficio ya está cargado', `<div><b>${esc(info.exp)}</b> ya está en la lista (${esc(tdoc(ya))} ${esc(ya.numero)}; ${est}).</div>${ya.sgd === 'Devuelto' ? '<div style="margin-top:6px">Volvió a tu bandeja: <b>no necesitas cargarlo de nuevo</b>. Corrige el análisis o el PARA del memo y reenvíalo.</div>' : ya.sgd === 'Por despachar' ? '<div style="margin-top:6px">Ya está preparado en el SGD: solo falta «Despachar».</div>' : ''}<div class="note warn" style="margin:8px 0 0">Cargarlo de nuevo reemplaza la lectura y se pierde su análisis.</div>`, [['abrir', abrir, true], ['seguir', 'Cargarlo de nuevo'], ['no', 'Cancelar']]);
   }
   async function cargarArchivos(files) {
@@ -1262,6 +1394,10 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     if (!TIPOS_DOC.includes(e.tipoDoc)) { const t = await elegirTipoDoc(e); if (!t) return; e.tipoDoc = t; }
     const filas = filasDe(e); if (!filas.length) { const c = await dialogo('Sin tablas', '<div>No se encontró ninguna fila en las tablas de este oficio. ¿Agregarlo igual?</div>', [['si', 'Agregar igual'], ['no', 'Cancelar', true]]); if (c !== 'si') return; }
     const ya = D.oficios[e.exp];
+    if (ya && !e.releido && esMismoDoc(ya, e)) {   // el mismo documento no se agrega dos veces (releerlo a propósito es «Volver a leer»)
+      await aviso('<b>' + esc(e.exp) + '</b> ya está en la lista con ese mismo documento. No se agregó.', 'Documento repetido');
+      S.cola = S.cola.filter(x => x.id !== id); S.lec = S.cola[0] ? { pend: S.cola[0].id } : { exp: e.exp }; if (!S.cola.length) S.vista = 'oficios'; render(); return;
+    }
     if (ya && !e.reemplazaOk) { const c = await dialogo('El oficio ya está cargado', `<div><b>${esc(e.exp)}</b> ya está en la lista (${esc(tdoc(ya))} ${esc(ya.numero)}, estado <b>${esc(ya.sgd)}</b>, análisis ${nok(ya)}/${nbl(ya)}).<br>Si lo reemplazas, se pierde el análisis que ya hiciste en él.</div>`, [['rep', 'Reemplazar la lectura'], ['no', 'Cancelar', true]]); if (c !== 'rep') return; }
     ocupado('Agregando a la lista…', e.exp);
     try {
@@ -1278,7 +1414,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
   async function volverALeer() {
     const ex = (S.lec && S.lec.exp) || S.sel, o = D.oficios[ex]; if (!o || !esTit()) return;
     let bytes = null; try { bytes = await PDFS.leer(ex); } catch (x) { bytes = null; }
-    if (!bytes) return aviso('El PDF original no está guardado en este computador. Cárgalo de nuevo desde «Oficios».');
+    if (!bytes) return aviso('El PDF original no está guardado en este computador. Para leerlo de nuevo, quítalo de la lista (queda una copia de seguridad) y cárgalo otra vez.');
     const r = await dialogo('Volver a leer', `<div><b>${esc(ex)}</b><br>Si después reemplazas la lectura, <b>se pierde su análisis</b>.</div>`, [['gemini', 'Con IA', true], ['pdfjs', 'Con lector normal'], ['no', 'Cancelar']]);
     if (r !== 'gemini' && r !== 'pdfjs') return;
     let e;
@@ -1286,7 +1422,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     try { e = await leerArchivo(new File([bytes], o.archivo, { type: 'application/pdf' }), r); }
     catch (x) { libre(); return aviso('No se pudo leer: ' + esc(errTxt(x))); }
     finally { libre(); }
-    e.exp = ex; e.agregadoPor = o.cargadoPor; if (!e.tipoDoc) e.tipoDoc = o.tipoDoc;
+    e.exp = ex; e.releido = true; e.agregadoPor = o.cargadoPor; if (!e.tipoDoc) e.tipoDoc = o.tipoDoc;
     S.cola = S.cola.filter(c => c.exp !== ex || c.aporteId); S.cola.push(e); S.lec = { pend: e.id }; S.vista = 'lectura'; render();
     if (r === 'gemini' && !e.ia && await avisoSinIA(e) === 'cfg') { S.vista = 'config'; S.cfgTab = 'lec'; }
     render();
@@ -1469,23 +1605,28 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     return { exp: mx[1], c: mejor };
   }
   async function capturarComentario(doc) {
-    if (!esTit() || (!doc && (RUN || paginaSGD() !== 'ver'))) return false;
+    if (!L.usuario || (!doc && (RUN || paginaSGD() !== 'ver'))) return false;
     let r; try { r = leerComentarioPagina(doc); } catch (e) { return false; }
     if (!r || !r.c) return false;
-    const o = D.oficios[r.exp]; if (!o) return false;
+    const o = (datos().oficios || {})[r.exp]; if (!o || !mioParaAvisar(o)) return false;
     const c = { f: r.c.f, a: r.c.a, c: r.c.c, t: r.c.t.slice(0, 1500) };
     if (o.comentario && o.comentario.f === c.f && o.comentario.t === c.t && o.comentario.a === c.a) return false;
-    o.comentario = c; try { await guardar('comentario del expediente ' + r.exp); } catch (e) { /* queda en este computador */ }
+    try {
+      if (esTit()) { o.comentario = c; await guardar('comentario del expediente ' + r.exp); }
+      else { if (S.carpeta !== 'ok') return false; o.comentario = c; if (!S.aportes.some(a => a.de === L.usuario && a.tipo === 'coment' && a.exp === r.exp && a.com && a.com.f === c.f && a.com.t === c.t)) await enviarEvento({ tipo: 'coment', exp: r.exp, com: c }); render(); }
+    } catch (e) { /* queda en este computador */ }
     return true;
   }
-  // el comentario cuenta solo si es de la fecha en que volvió a la bandeja o posterior (los comentarios antiguos no se consideran)
+  // el comentario cuenta solo si es posterior al envío (los comentarios antiguos no se consideran)
   function comentarioRechazo(ex) {
     const o = (datos().oficios || {})[ex]; if (!o || o.sgd !== 'Devuelto' || !o.comentario) return null;
-    const vuelve = diaDe(o.llegada); if (vuelve && diaDe(o.comentario.f) < vuelve) return null;
+    const u = respuestasDe(o).slice(-1)[0], cf = String(o.comentario.f), dc = diaDe(cf), enviado = u ? diaDe(u.f) : 0, vuelve = diaDe(o.llegada);
+    if (Math.max(enviado, vuelve) && dc < Math.max(enviado, vuelve)) return null;
+    if (u && u.h && dc === enviado && cf.slice(11, 16) && cf.slice(11, 16) < u.h) return null;
     return o.comentario;
   }
   const htmlComentario = ex => { const c = comentarioRechazo(ex); return c ? `<div style="margin-top:4px">💬 <b>Último comentario en el SGD</b> (${esc(c.f)} · ${esc(c.a)}${c.c ? ' — ' + esc(c.c) : ''}): «${esc(c.t)}»</div>` : ''; };
-  const notaDevuelto = ex => { const o = (datos().oficios || {})[ex]; return o && o.sgd === 'Devuelto' ? `<div class="note mal">↩ Este expediente <b>volvió a tu bandeja</b>. Corrige el análisis o el PARA del memo y vuelve a enviarlo.${htmlComentario(ex)}</div>` : ''; };
+  const notaDevuelto = ex => { const o = (datos().oficios || {})[ex]; return o && o.sgd === 'Devuelto' ? `<div class="note mal">↩ Este expediente fue <b>devuelto</b> (volvió a la bandeja).${esTit() ? ' Corrige el análisis o el PARA del memo y vuelve a enviarlo.' : ''}${htmlComentario(ex)}</div>` : ''; };
   const roBanner = () => (!esTit() && L.usuario ? `<div class="ro">👁 Modo supervisión: estás viendo los datos de <b>${esc(R.titular)}</b> en solo lectura. ${aporta() ? 'Puedes dejar observaciones o sugerencias con el botón 💬 de cada bloque.' : 'Tu usuario no tiene rol para dejar aportes.'}</div>` : '');
   const clsAn = b => b.st === 'ok' ? 'okc' : b.st === 'sug' ? 'sug' : 'sinc';
   const estCel = (b, i, dis) => (b.st === 'ok' ? 'Confirmado' : b.st === 'sug' ? btn('Confirmar', 'data-a="conf" data-i="' + i + '"' + (dis || ''), 'peq') + '<div style="font-size:11px">' + (b.cat === 'custom' ? 'texto propio: falta confirmar (o pulsa Enter)' : 'sugerido por regla') + '</div>' : '<b>Sin asignar</b>') + apExtra(i);
@@ -1628,12 +1769,12 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     const nP = ks.filter(e => ofs[e].sgd === 'Pendiente').length, nD = ks.filter(e => ofs[e].sgd === 'Devuelto').length, nZ = ks.filter(e => ofs[e].sgd === 'Por despachar').length, nR = ks.length - act.length;
     const rec = ks.filter(e => ofs[e].sgd === 'Respondido').sort((a, b) => (+dmy(ofs[b].respondido) || 0) - (+dmy(ofs[a].respondido) || 0) || String(ofs[b].despachoClic || ofs[b].chk || '').localeCompare(String(ofs[a].despachoClic || ofs[a].chk || ''))).slice(0, 2);
     const filas = act.concat(rec).map(e => { const o = ofs[e], c = conteo(o), n = diasDe(o), pc = c.n ? Math.round(c.ok * 100 / c.n) : 0, resp = o.sgd === 'Respondido'; return `<tr data-fila="${esc(e)}"><td class="exp">${esc(e)}</td><td>${esc(tdoc(o))} ${esc(o.numero.split('/')[0])}</td><td>${resp ? (respuestasDe(o).length ? `<span class="estado e-v" data-tipf="${esc(respTip(o))}">${esc(respuestasDe(o).slice(-1)[0].origen === 'verificacion' ? 'detectado ' : 'resp. ')}${esc(respuestasDe(o).slice(-1)[0].f)}</span>` : '<span class="estado e-v">resp. —</span>') : `<span class="estado ${n >= R.dias ? 'e-r' : ''}">${plazoTxt(n)}</span>`}</td><td><span class="pbm"><i style="width:${pc}%"></i></span> ${c.ok}/${c.n}</td><td>${o.memoOk ? 'Sí' : '—'}</td><td><span class="estado ${o.sgd === 'Devuelto' ? 'e-a' : resp ? 'e-v' : 'e-z'}">${esc(o.sgd)}</span></td><td>${esc(o.cargadoPor || R.titular)}</td></tr>`; }).join('');
-    const mis = S.aportes.filter(a => a.de === L.usuario), nombre = { corregido: 'corregido por ' + R.titular, nuevo: 'esperando decisión de ' + R.titular, visto: 'visto por ' + R.titular, aplicada: 'aplicada', descartada: 'descartada', incorporado: 'ya está en la tabla de ' + R.titular };
+    const mis = S.aportes.filter(a => a.de === L.usuario && EVENTOS.indexOf(a.tipo) < 0), nombre = { corregido: 'corregido por ' + R.titular, nuevo: 'esperando decisión de ' + R.titular, visto: 'visto por ' + R.titular, aplicada: 'aplicada', descartada: 'descartada', incorporado: 'ya está en la tabla de ' + R.titular };
     // «ya está en la tabla» solo si el expediente sigue en la lista de quien lo recibió (puede haberse quitado después)
     const estTxt = a => { const e = estAp(a.id); if (a.tipo === 'oficio' && e === 'incorporado') { const o = ofs[a.exp]; return !o ? 'ya no está en la tabla de ' + R.titular + ' (se quitó de la lista)' : o.sgd === 'Respondido' ? 'ya está en la tabla de ' + R.titular + ' · respondido' + (o.respondido ? ' el ' + o.respondido : '') : nombre.incorporado; } return nombre[a.tipo === 'oficio' && e === 'nuevo' ? 'nuevo' : e] || e; };
     return roBanner() + frame('Resumen global · todos los oficios cargados, sin filtro de fecha', `<div class="row"><span class="estado e-p">${nZ} por despachar</span><span class="estado e-z">${nP} pendientes</span><span class="estado e-a">${nD} devuelto(s)</span><span class="estado e-v">${nR} respondido(s)</span><span class="sp"></span><span style="font-size:11.5px">Alerta de plazo: ${R.dias} días</span></div>`) +
       frame('Avance de los oficios (' + act.length + ' sin responder' + (rec.length ? ' · y ' + (rec.length === 1 ? 'el último respondido' : 'los ' + rec.length + ' últimos respondidos') : '') + ')', `<div class="lv" style="height:auto;max-height:250px"><table><tr><th>Expediente</th><th>Oficio</th><th>Lleva</th><th>Análisis</th><th>Memo</th><th>Estado</th><th>Cargado por</th></tr>${filas}</table></div><div style="font-size:11.5px;margin-top:6px">Primero los que faltan responder; al final, los últimos respondidos. Doble clic en una fila para abrir el oficio (solo lectura).</div>`) +
-      frame('Mis aportes (' + mis.length + ')', mis.length ? `<div class="lv" style="height:auto;max-height:170px"><table><tr><th>Qué</th><th>Oficio</th><th>Cuándo</th><th>Estado</th></tr>${mis.map(a => `<tr><td>${tipoAp(a)}</td><td class="exp">${esc(a.exp)}${a.fila !== undefined ? ' · bloque ' + (a.fila + 1) : ''}</td><td>${esc(cuando(a.hora))}</td><td>${esc(estTxt(a))}</td></tr>`).join('')}</table></div>` : 'Todavía no has dejado aportes. En «Análisis técnico» cada bloque tiene un botón 💬, en «Memo» puedes reportar un error y con «Agregar oficio» puedes cargar uno nuevo.');
+      frame('Mis aportes (' + mis.length + ')', mis.length ? `<div class="lv" style="height:auto;max-height:170px"><table><tr><th>Qué</th><th>Oficio</th><th>Cuándo</th><th>Estado</th><th></th></tr>${mis.map(a => `<tr><td>${tipoAp(a)}</td><td class="exp">${esc(a.exp)}${a.fila !== undefined ? ' · bloque ' + (a.fila + 1) : ''}</td><td>${esc(cuando(a.hora))}</td><td>${esc(estTxt(a))}</td><td style="white-space:nowrap">${(a.tipo === 'obs' || a.tipo === 'sug') && estAp(a.id) === 'nuevo' ? btn('Editar', 'data-a="mia-editar" data-id="' + esc(a.id) + '"', 'peq') + ' ' : ''}${btn('Quitar', 'data-a="mia-quitar" data-id="' + esc(a.id) + '"', 'peq')}</td></tr>`).join('')}</table></div>` : 'Todavía no has dejado aportes. En «Análisis técnico» cada bloque tiene un botón 💬, en «Memo» puedes reportar un error y con «Agregar oficio» puedes cargar uno nuevo.');
   }
 
   /* ═══════════════ 12 · Memo (etapa 3): vista previa, PDF y Word con el formato oficial ═══════════════ */
@@ -2055,7 +2196,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
       const hoy = hoyTxt(), res = { enBandeja: 0, devueltos: 0, respondidos: 0 };
       Object.keys(D.oficios).forEach(e => {
         const o = D.oficios[e], f = mapa[e];
-        if (f) { res.enBandeja++; o.llegada = f.ingreso || o.llegada; if (o.sgd === 'Respondido') { o.sgd = 'Devuelto'; o.atendido = false; res.devueltos++; o.sgdTxt = 'volvió a la bandeja (había sido respondido el ' + (o.respondido || '—') + ')'; } else if (o.sgd !== 'Devuelto' && o.sgd !== 'Por despachar') { o.sgd = 'Pendiente'; o.sgdTxt = ''; } o.despachoClic = ''; }
+        if (f) { res.enBandeja++; o.llegada = f.ingreso || o.llegada; if (o.sgd === 'Respondido') { const key = f.ingreso + ' ' + f.hora; if (o.noDevuelto !== key) { marcarDevuelto(o, { key, ingreso: f.ingreso, por: L.usuario, origen: 'verificacion' }); res.devueltos++; o.despachoClic = ''; } } else { if (o.sgd !== 'Devuelto' && o.sgd !== 'Por despachar') { o.sgd = 'Pendiente'; o.sgdTxt = ''; } o.despachoClic = ''; } }
         else if (o.sgd !== 'Respondido' && siResp) { anotarRespuesta(o, 'verificacion'); o.sgd = 'Respondido'; o.sgdTxt = 'ya no está en la bandeja (verificado el ' + hoy + ')'; res.respondidos++; }
         o.chk = new Date().toISOString();
       });
@@ -2103,8 +2244,8 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
   const PASOS_DESP = ['Bandeja de entrada: filtrar por el expediente y abrirlo', 'Expediente: comprobar que el memo está preparado', 'DESPACHAR — este clic es siempre tuyo'];
   function tarjeta() {
     const c = $('#card'); if (!RUN) { c.classList.remove('on'); return; }
-    c.classList.add('on'); $('#cardT').textContent = 'PNF · ' + (RUN.modo === 'despachar' ? 'Despachando ' : 'Enviando ') + RUN.exp;
-    $('#cardB').innerHTML = (RUN.modo === 'despachar' ? PASOS_DESP : PASOS).map((p, i) => `<div class="p ${i < RUN.paso ? 'ok' : ''}">${i < RUN.paso ? '☑' : i === RUN.paso ? (RUN.estado === 'error' ? '✖' : '▶') : '☐'} ${i + 1}. ${esc(p)}</div>`).join('') + `<div style="margin-top:6px;font-size:11.5px;${RUN.estado === 'error' ? 'color:#b00020' : ''}">${esc(RUN.msg || '')}</div><div class="row" style="margin-top:6px">${RUN.estado === 'espera' ? btn('Continuar', 'data-a="run-sigue"', 'def peq') : ''}${RUN.estado === 'error' && (RUN.fase !== 'crear' || RUN.sub === 0) ? btn('Reintentar este paso', 'data-a="run-reintenta"', 'def peq') : ''}${RUN.estado === 'dudoso' ? btn('Volver a comprobar', 'data-a="run-comprobar"', 'def peq') + btn('Sí, quedó despachado', 'data-a="run-si"', 'peq') + btn('No se despachó', 'data-a="run-nodesp"', 'peq') : ''}${RUN.estado === 'dudoso' ? '' : btn(RUN.estado === 'listo' || RUN.estado === 'comprobando' ? 'Cerrar' : 'Cancelar', 'data-a="run-cancela"', 'peq')}</div>`;
+    c.classList.add('on'); $('#cardT').textContent = 'PNF · ' + (RUN.modo === 'externo' ? 'Registrando el envío de ' : RUN.modo === 'despachar' ? 'Despachando ' : 'Enviando ') + RUN.exp;
+    $('#cardB').innerHTML = (RUN.modo === 'externo' ? ['Comprobar en tu bandeja que el expediente salió'] : RUN.modo === 'despachar' ? PASOS_DESP : PASOS).map((p, i) => `<div class="p ${i < RUN.paso ? 'ok' : ''}">${i < RUN.paso ? '☑' : i === RUN.paso ? (RUN.estado === 'error' ? '✖' : '▶') : '☐'} ${i + 1}. ${esc(p)}</div>`).join('') + `<div style="margin-top:6px;font-size:11.5px;${RUN.estado === 'error' ? 'color:#b00020' : ''}">${esc(RUN.msg || '')}</div><div class="row" style="margin-top:6px">${RUN.estado === 'espera' ? btn('Continuar', 'data-a="run-sigue"', 'def peq') : ''}${RUN.estado === 'error' && (RUN.fase !== 'crear' || RUN.sub === 0) ? btn('Reintentar este paso', 'data-a="run-reintenta"', 'def peq') : ''}${RUN.estado === 'dudoso' ? btn('Volver a comprobar', 'data-a="run-comprobar"', 'def peq') + btn('Sí, quedó despachado', 'data-a="run-si"', 'peq') + btn('No se despachó', 'data-a="run-nodesp"', 'peq') : ''}${RUN.estado === 'dudoso' ? '' : btn(RUN.estado === 'listo' || RUN.estado === 'comprobando' ? 'Cerrar' : 'Cancelar', 'data-a="run-cancela"', 'peq')}</div>`;
   }
   function ocultarVentana(si) { if (si) { $('#win').classList.remove('on'); $('#fab').classList.remove('on'); } else { if (L.min) $('#fab').classList.add('on'); else $('#win').classList.add('on'); } }
   const msgRun = (m, estado) => { if (RUN) { RUN.msg = m; if (estado) RUN.estado = estado; saveRun(); tarjeta(); } };
@@ -2318,7 +2459,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
   }
   // el clic no basta: se comprueba que el expediente haya salido de la bandeja (el SGD puede rechazarlo, pedir confirmación o fallar)
   async function clicDespachar() {
-    RUN.estado = 'comprobando'; RUN.paso = RUN.modo === 'despachar' ? 2 : 8; RUN.msg = 'Comprobando en el SGD que el expediente quedó despachado…'; saveRun(); tarjeta();
+    RUN.estado = 'comprobando'; RUN.clic = new Date().toISOString(); RUN.paso = RUN.modo === 'despachar' ? 2 : 8; RUN.msg = 'Comprobando en el SGD que el expediente quedó despachado…'; saveRun(); tarjeta();
     await comprobarDespacho();
   }
   let comprobando = false;
@@ -2348,10 +2489,17 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
   }
   async function marcarDespachado() {
     if (!RUN) return;
-    const ex = RUN.exp; RUN.estado = 'listo'; RUN.paso = RUN.modo === 'despachar' ? 3 : 9; RUN.msg = '✔ Despachado. El expediente quedó como respondido.'; saveRun(); tarjeta();
-    try { const o = D.oficios[ex]; if (o) { anotarRespuesta(o, 'pnf'); o.sgd = 'Respondido'; o.sgdTxt = 'despachado el ' + hoyTxt() + ' ' + hh(); o.despachoClic = new Date().toISOString(); o.memoOk = true; await guardar('expediente ' + ex + ' respondido'); } } catch (e) { /* se confirma al verificar */ }
+    const ex = RUN.exp, externo = RUN.modo === 'externo', r = respuestaEn(externo ? 'sgd' : 'pnf', RUN.clic);
+    RUN.estado = 'listo'; RUN.paso = externo ? 1 : RUN.modo === 'despachar' ? 3 : 9; RUN.msg = '✔ Despachado. El expediente quedó como respondido.'; saveRun(); tarjeta();
+    try {
+      if (esTit()) { const o = D.oficios[ex]; if (o) { marcarRespondido(o, r); await guardar('expediente ' + ex + ' respondido'); } }
+      else { await enviarEvento({ tipo: 'resp', exp: ex, r }); render(); }
+    } catch (e) { msgRun('⚠ Se despachó, pero PNF no pudo anotarlo: ' + (e.message || e)); }
   }
   function cancelarRun(cierra) { const ya = RUN && (RUN.estado === 'listo' || RUN.estado === 'comprobando'); RUN = null; saveRun(); tarjeta(); const h = document.getElementById('pnf-hl'); if (h) h.remove(); ocultarVentana(false); if (!cierra && !ya) toast('Envío cancelado'); render(); }
+
+  // «Despachar» pulsado en cualquier página del SGD (durante un envío de PNF lo vigila su propio paso)
+  document.addEventListener('click', ev => { if (RUN) return; const t = ev.target.closest && ev.target.closest('input,a,button'); if (t && /^Despachar$/i.test((t.value || t.innerText || '').trim())) despachoExterno(); }, true);
 
   /* ═══════════════ 8 · Arranque y sondeo de avisos ═══════════════ */
   let timer = null;
@@ -2368,12 +2516,13 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     verificarSesion();
     if (!L.usuario) { if (L.min) restaurar(); await identificar(); }
     await sincronizar(); if (!esTit() && L.usuario && S.vista === 'oficios') S.vista = 'sup'; render();
+    setInterval(() => { revisarBandejaVisible(); }, 5000); revisarBandejaVisible();   // en la bandeja: se reconocen los devueltos
     if (RUN) { reanudarRun(); iniciarSondeo(); return; }
     capturarComentario();
     if (!L.bienvenida && S.carpeta === 'sin') { L.bienvenida = true; saveL(); if (L.min) restaurar(); await guiaCarpeta(); render(); }
     if (esTit() && S.ofrecer) { await adoptar(); render(); }
     iniciarSondeo();
   }
-  if (W.__PNF_TEST) W.__PNF = { S, L, get R() { return R; }, set R(v) { R = v; }, get D() { return D; }, set D(v) { D = v; }, get V() { return V; }, FS, root, render, guardar, guardarRoles, sincronizar, conectar, elegirCarpeta, verificarBandeja, enviarSGD, filasBandeja, leerBandejaCompleta, correrRun, reanudarRun, cancelarRun, paginaSGD, get RUN() { return RUN; }, set RUN(v) { RUN = v; }, aplicarReglas, anotarRespuesta, respuestasDe, restaurarCopia, respaldoAntes, quitarOficio, leerComentarioPagina, capturarComentario, comentarioRechazo, previoPDF, avisoYaCargado, loginActivo, esperarSesion, firmaMemo, memoViejo, descartarPreparacion, comprobarDespacho, dudaLectura, sugerir, conteo, textoAn, hojaMemo, paginasMemo, memoPDF, memoWord, nombreMemo, XL, consultaXl, indiceXl, exportarXl, abrirExportarXl, cuerpoExportarXl, abrirDetalleXl, filasDetXl, copiarDetXl, exportarDetXl, leerAportes, escribirAporte, procesarBuzon, agregarOficioSupervisor, incorporarOficio, descargarMemo, accionAnalisis, vAnalisis, vMemo, vExcel, vSup, leerArchivo, cargarArchivos, agregarPend, descartarPend, errTxt, comparar, agrupar, filasOf, renderTabla, leerExpediente, leerDocumento, leerEncabezado, filasNormal, lineasPagina, lector, PDFS, cbAbrir, quitarOficio, corregirDatos, entradaPend, leerSesionSGD, verificarSesion, mismoNombre, candidatosPorNombre, guiaCarpeta, alertas, esTit, esAdm, pinOk, cmpVer, aplicarTraspaso, cargarDeCarpeta, copiaSeguridad, escribirDatos, iniciarSondeo, minimizar, restaurar, actualizar, identificar, VERSION };
+  if (W.__PNF_TEST) W.__PNF = { S, L, get R() { return R; }, set R(v) { R = v; }, get D() { return D; }, set D(v) { D = v; }, get V() { return V; }, FS, root, render, guardar, guardarRoles, sincronizar, conectar, elegirCarpeta, verificarBandeja, enviarSGD, filasBandeja, leerBandejaCompleta, correrRun, reanudarRun, cancelarRun, paginaSGD, get RUN() { return RUN; }, set RUN(v) { RUN = v; }, aplicarReglas, revisarBandejaVisible, despachoExterno, procesarEventos, aplicarEventosVista, yaReenviado, noFueDevuelto, remitente, historia, quitarMiAporte, editarMiAporte, anotarRespuesta, respuestasDe, restaurarCopia, respaldoAntes, quitarOficio, leerComentarioPagina, capturarComentario, comentarioRechazo, previoPDF, avisoYaCargado, loginActivo, esperarSesion, firmaMemo, memoViejo, descartarPreparacion, comprobarDespacho, dudaLectura, sugerir, conteo, textoAn, hojaMemo, paginasMemo, memoPDF, memoWord, nombreMemo, XL, consultaXl, indiceXl, exportarXl, abrirExportarXl, cuerpoExportarXl, abrirDetalleXl, filasDetXl, copiarDetXl, exportarDetXl, leerAportes, escribirAporte, procesarBuzon, agregarOficioSupervisor, incorporarOficio, descargarMemo, accionAnalisis, vAnalisis, vMemo, vExcel, vSup, leerArchivo, cargarArchivos, agregarPend, descartarPend, errTxt, comparar, agrupar, filasOf, renderTabla, leerExpediente, leerDocumento, leerEncabezado, filasNormal, lineasPagina, lector, PDFS, cbAbrir, quitarOficio, corregirDatos, entradaPend, leerSesionSGD, verificarSesion, mismoNombre, candidatosPorNombre, guiaCarpeta, alertas, esTit, esAdm, pinOk, cmpVer, aplicarTraspaso, cargarDeCarpeta, copiaSeguridad, escribirDatos, iniciarSondeo, minimizar, restaurar, actualizar, identificar, VERSION };
   iniciar();
 })();
