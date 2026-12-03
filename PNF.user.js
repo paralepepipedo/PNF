@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PNF · Respuesta a oficios de Fiscalización
 // @namespace    pnf.seremitt
-// @version      0.4.18
+// @version      0.4.20
 // @description  Responde los oficios de Fiscalización desde el SGD: lee el oficio, arma el análisis técnico y el memo, y lo envía. Ventana, configuración, respaldo, usuarios, alertas, lectura de oficios, análisis técnico, memo, Excel y aportes de supervisores.
 // @match        https://sgd.mtt.cl/*
 // @noframes
@@ -24,7 +24,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '0.4.18';
+  const VERSION = '0.4.20';
   const URL_ACTUALIZAR = 'https://raw.githubusercontent.com/paralepepipedo/PNF/main/PNF.user.js'; // debe coincidir con @updateURL
   const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (window.top !== window.self || document.getElementById('pnf-host')) return;
@@ -42,7 +42,7 @@
     if (Array.isArray(d.catalogo) && !d.catalogo.some(c => c.id === 'particular')) d.catalogo.unshift({ id: 'particular', t: 'Vehículo particular, no inscrito en el RNSTP', kw: ['folio:particular', 'folio:privado'] });   // datos guardados antes de la v0.4.8
     if (Array.isArray(d.catalogo) && !d.catalogo.some(c => c.id === 'nocursar')) d.catalogo.push({ id: 'nocursar', t: 'No se puede cursar infracción', kw: [] });   // datos guardados antes de la v0.4.5
     if (d.cfg) d.cfg.personas = arr(d.cfg.personas);
-    if (d.cfg && d.cfg.grupoDist === undefined) d.cfg.grupoDist = CFG0.grupoDist;   // datos guardados antes de la v0.4.17 (vacío = no agregar grupo)
+    if (d.cfg) { d.cfg.gruposDist = arr(d.cfg.gruposDist); if (!Array.isArray(d.cfg.gruposDist)) d.cfg.gruposDist = d.cfg.grupoDist === undefined ? CFG0.gruposDist.slice() : String(d.cfg.grupoDist).trim() ? [String(d.cfg.grupoDist).trim()] : []; }   // hasta la v0.4.19 era un solo grupo (grupoDist)
     Object.keys(d.oficios || {}).forEach(e => { const o = d.oficios[e]; if (o.respuestas !== undefined) o.respuestas = arr(o.respuestas); if (o.devoluciones !== undefined) o.devoluciones = arr(o.devoluciones); if (o.aplicados !== undefined) o.aplicados = arr(o.aplicados); o.bloques = arr(o.bloques); (Array.isArray(o.bloques) ? o.bloques : []).forEach(b => { b.items = arr(b.items); }); });
     return d;
   }
@@ -144,7 +144,7 @@
     ],
     visador: 'rgarcia', firmante: 'mcanales',
     form: { tipoResp: 'Documento para firma (sólo PDF)', tipoDoc: 'Memorándum', tipoMateria: 'Sin Materia', ciudad: 'Santiago', actos: 'No' },
-    listaDist: 'PNF fiscalizacion', grupoDist: 'SECRETARIA REGIONAL MINISTERIAL RM – Departamento Legal', pausaGuardar: false
+    listaDist: 'PNF fiscalizacion', gruposDist: ['SECRETARIA REGIONAL MINISTERIAL RM – Departamento Legal'], pausaGuardar: false
   };
   const datosNuevos = () => ({ v: 1, rev: 0, guardado: '', titular: '', ses: '', oficios: {}, catalogo: clone(CAT0), cfg: clone(CFG0) });
   const rolesNuevos = () => ({ v: 1, rev: 1, titular: 'aestaym', base: 'aestaym', desde: hoyTxt(), por: 'ggodoyb', hasta: '', admins: ['ggodoyb'],
@@ -302,15 +302,43 @@
     }
     const dt = datos(), venc = Object.keys(dt.oficios || {}).filter(e => dt.oficios[e].sgd !== 'Respondido' && diasDe(dt.oficios[e]) >= R.dias);
     if (venc.length) A.push(['warn', '📅 <b>' + venc.length + ' expediente(s)</b> llevan ' + R.dias + ' días o más sin responder.']);
+    devueltos().forEach(e => { const o = datos().oficios[e], id = 'data-id="' + esc(e) + '"'; A.push(['mal', `⚠ <b>${esc(e)}</b> fue <b>DEVUELTO</b>: volvió a la bandeja (se había respondido el ${esc(o.respondido || '—')}). ` + (mioParaAvisar(o) ? bt(t ? 'Corregir y reenviar' : 'Ver el análisis', 'data-a="corregir-reenviar" data-tipf="' + (t ? 'Abre el análisis para corregirlo y volver a enviar' : 'Abre el análisis de este oficio') + '" ' + id, 'def') + ' ' + bt('Ya lo reenvié', 'data-a="ya-reenvie" data-tipf="Lo reenviaste por tu cuenta: comprueba la bandeja y lo deja «Respondido»" ' + id) + (o.devKey ? ' ' + bt('No fue devuelto', 'data-a="no-devuelto" data-tipf="Volvió por otro motivo (por ejemplo, una copia): regresa a «Respondido»" ' + id) : '') : '') + htmlComentario(e), 'dev', e]); });
     Object.keys(dt.oficios || {}).filter(e => dt.oficios[e].sgd === 'Por despachar').forEach(e => {
       const viejo = memoViejo(e), crear = c => bt('Crear el memo de nuevo', 'data-a="crear-nuevo" data-id="' + esc(e) + '"', c), quitar = bt('Descartar…', 'data-a="descartar-prep" data-id="' + esc(e) + '"');
-      if (viejo) A.push(['mal', `⚠ <b>${esc(e)}</b>: el memo preparado en el SGD quedó <b>antiguo</b> (cambiaste algo después). Créalo de nuevo y elimina el anterior en el SGD. ` + (t ? crear('def') + ' ' + quitar : '')]);
-      else A.push(['warn', `📤 <b>${esc(e)}</b> está preparado en el SGD${dt.oficios[e].preparado ? ' (' + esc(cuando(dt.oficios[e].preparado)) + ')' : ''} y <b>falta pulsar «Despachar»</b>. ` + (t ? bt('Ir a despachar', 'data-a="ir-despachar" data-id="' + esc(e) + '"', 'def') + ' ' + crear('') + ' ' + quitar : '')]);
+      if (viejo) A.push(['mal', `⚠ <b>${esc(e)}</b>: el memo preparado en el SGD quedó <b>antiguo</b> (cambiaste algo después). Créalo de nuevo y elimina el anterior en el SGD. ` + (t ? crear('def') + ' ' + quitar : ''), 'desp', e]);
+      else A.push(['warn', `📤 <b>${esc(e)}</b> está preparado en el SGD${dt.oficios[e].preparado ? ' (' + esc(cuando(dt.oficios[e].preparado)) + ')' : ''} y <b>falta pulsar «Despachar»</b>. ` + (t ? bt('Ir a despachar', 'data-a="ir-despachar" data-id="' + esc(e) + '"', 'def') + ' ' + crear('') + ' ' + quitar : ''), 'desp', e]);
     });
     alertasAportes(A);
-    devueltos().forEach(e => { const o = datos().oficios[e], id = 'data-id="' + esc(e) + '"'; A.push(['mal', `⚠ <b>${esc(e)}</b> fue <b>DEVUELTO</b>: volvió a la bandeja (se había respondido el ${esc(o.respondido || '—')}). ` + (mioParaAvisar(o) ? bt(t ? 'Corregir y reenviar' : 'Ver el análisis', 'data-a="corregir-reenviar" data-tipf="' + (t ? 'Abre el análisis para corregirlo y volver a enviar' : 'Abre el análisis de este oficio') + '" ' + id, 'def') + ' ' + bt('Ya lo reenvié', 'data-a="ya-reenvie" data-tipf="Lo reenviaste por tu cuenta: comprueba la bandeja y lo deja «Respondido»" ' + id) + (o.devKey ? ' ' + bt('No fue devuelto', 'data-a="no-devuelto" data-tipf="Volvió por otro motivo (por ejemplo, una copia): regresa a «Respondido»" ' + id) : '') : '') + htmlComentario(e)]); });
-    if (t) S.aportes.filter(a => a.tipo === 'oficio' && estAp(a.id) === 'incorporado' && !(L.vistos || {})[a.id] && (dt.oficios || {})[a.exp]).forEach(a => A.push(['inf', `➕ <b>${esc(a.de)}</b> agregó el oficio <b>${esc(a.exp)}</b> (${esc(cuando(a.hora))}). Ya está en tu tabla, marcado con ＋ «Agregado por ${esc(a.de)}». ` + bt('Entendido', 'data-a="vis" data-id="' + esc(a.id) + '"', 'peq')]));
+    if (t) S.aportes.filter(a => a.tipo === 'oficio' && estAp(a.id) === 'incorporado' && !(L.vistos || {})[a.id] && (dt.oficios || {})[a.exp]).forEach(a => A.push(['inf', `➕ <b>${esc(a.de)}</b> agregó el oficio <b>${esc(a.exp)}</b> (${esc(cuando(a.hora))}). Ya está en tu tabla, marcado con ＋ «Agregado por ${esc(a.de)}». ` + bt('Entendido', 'data-a="vis" data-id="' + esc(a.id) + '"', 'peq'), 'agr', a.exp]));
     return A;
+  }
+  // Devueltos, «falta despachar» y oficios agregados: si hay varios de un tipo se ven de a uno, con páginas, para que la lista no crezca hacia abajo
+  const AV_GRUPOS = { dev: '⚠ Devueltos', desp: '📤 Falta despachar', agr: '➕ Oficios agregados' }, AV_NUM = 10;
+  S.pagAv = {};
+  function htmlAvisos(A) {
+    const grupos = {}, orden = [];
+    for (let i = 0; i < A.length; i++) {
+      const a = A[i], g = a[2];
+      if (!g) { orden.push(a); continue; }
+      if (!grupos[g]) { grupos[g] = []; orden.push(g); }
+      if (g === 'desp' && a[0] === 'mal') { let k = 0; while (k < grupos[g].length && grupos[g][k][0] === 'mal') k++; grupos[g].splice(k, 0, a); } else grupos[g].push(a);   // los memos antiguos van primero
+    }
+    let h = '';
+    for (let i = 0; i < orden.length; i++) {
+      const x = orden[i];
+      if (typeof x !== 'string') { h += `<div class="note ${x[0]}">${x[1]}</div>`; continue; }
+      const l = grupos[x], n = l.length;
+      if (n === 1) { delete S.pagAv[x]; h += `<div class="note ${l[0][0]}">${l[0][1]}</div>`; continue; }
+      const v = S.pagAv[x] || { i: 0 }; let p = -1;
+      for (let k = 0; k < n && p < 0; k++) if (l[k][3] === v.exp) p = k;   // se sigue mostrando el mismo expediente aunque cambie la lista
+      if (p < 0) p = Math.min(v.i, n - 1);
+      S.pagAv[x] = { i: p, exp: l[p][3] };
+      const ir = (k, tx, tip, on, no) => `<button class="vb peq ${on ? 'on' : ''}" data-a="av-pag" data-k="${x}" data-n="${k}" data-tipf="${esc(tip)}" ${no ? 'disabled' : ''}>${tx}</button>`;
+      const ini = Math.floor(p / AV_NUM) * AV_NUM; let nums = '';
+      for (let k = ini; k < Math.min(ini + AV_NUM, n); k++) nums += ir(k, k + 1, l[k][3], k === p);
+      h += `<div class="avg ${l[p][0]}" data-avg="${x}"><div class="avc"><b class="avt">${AV_GRUPOS[x]}: ${p + 1} de ${n}</b>${ir(p - 1, '‹', 'Anterior', false, !p)}${nums}${ir(p + 1, '›', 'Siguiente', false, p === n - 1)}</div><div class="note ${l[p][0]}">${l[p][1]}</div></div>`;
+    }
+    return h;
   }
   function diasDesde(f) { const p = String(f || '').split('/').map(Number); if (p.length < 3) return 0; return Math.max(0, Math.round((Date.now() - new Date(p[2], p[1] - 1, p[0]).getTime()) / 864e5)); }
 
@@ -381,6 +409,8 @@ label.lb { display:block; margin:6px 0 2px; }
 .e-z { background:#d8e8ff; } .e-p { background:#e6dcff; } .e-v { background:var(--ok); } .e-a { background:var(--warn); } .e-r { background:var(--bad); }
 .kv { display:grid; grid-template-columns:130px minmax(0,1fr); gap:4px 10px; margin:0; } .kv dt { color:#444; } .kv dd { margin:0; min-width:0; word-break:break-word; }
 .note { background:var(--note); border:1px solid var(--fb); border-radius:3px; padding:4px 9px; margin-bottom:8px; }
+.avg { border:1px solid var(--fb); border-radius:3px; margin-bottom:8px; overflow:hidden; } .avg.mal { background:var(--bad); border-color:#c98585; } .avg.warn { background:var(--warn); border-color:#d6c46a; } .avg.inf { background:#e3effa; border-color:#8fb3d6; }
+.avg .note { margin:0; border:0; border-radius:0; } .avc { display:flex; flex-wrap:wrap; align-items:center; gap:4px; padding:3px 6px; background:rgba(255,255,255,.45); border-bottom:1px solid rgba(0,0,0,.15); } .avt { min-width:210px; } .avc .vb.peq { min-width:26px; padding:0 6px; } .avc .vb.on, .avc .vb.on:hover { background:var(--sel); color:#fff; border-color:var(--sel); font-weight:bold; }
 .note.ok { background:var(--ok); border-color:#7fb77a; } .note.mal { background:var(--bad); border-color:#c98585; } .note.inf { background:#e3effa; border-color:#8fb3d6; } .note.warn { background:var(--warn); border-color:#d6c46a; }
 .ro { background:#eef3f8; border:1px solid #b5c6da; border-radius:3px; padding:3px 9px; margin-bottom:8px; font-size:11.5px; }
 .rolchip { display:inline-block; padding:0 7px; border:1px solid #6f8fb8; background:#e3effa; border-radius:3px; }
@@ -571,10 +601,10 @@ table.t tr.fl th { background:#f4f3ef; padding:2px 3px; border-color:#ddd #bbb #
   const comboP = (id, val) => `<select data-cf="${id}">${D.cfg.personas.map(p => `<option value="${esc(p.usuario)}" ${p.usuario === val ? 'selected' : ''}>${esc(p.nombre + ' (' + p.usuario + ')')}</option>`).join('')}</select>`;
   function cfgSgd() {
     const C = D.cfg, F = C.form;
-    return `<div class="g2"><div>${frame('Personas del SGD', `<div style="font-size:11.5px;margin-bottom:6px">El SGD busca por usuario; se guarda también el nombre completo para elegir la fila correcta (nunca por posición).</div><div class="lv" style="height:auto;max-height:170px"><table><tr><th>Usuario</th><th>Nombre completo</th><th>Cargo</th><th></th></tr>${C.personas.map((p, i) => `<tr><td class="mono">${esc(p.usuario)}</td><td>${esc(p.nombre)}</td><td>${esc(p.cargo)}</td><td>${btn('Quitar', 'data-a="per-del" data-i="' + i + '"', 'peq')}</td></tr>`).join('')}</table></div><div class="row" style="margin-top:8px"><input type="text" id="nuPU" placeholder="usuario" style="width:90px"><input type="text" id="nuPN" placeholder="NOMBRE COMPLETO" style="width:190px;text-transform:uppercase"><input type="text" id="nuPC" placeholder="CARGO" style="width:140px;text-transform:uppercase">${btn('Agregar', 'data-a="per-add"', 'def peq')}</div><div style="font-size:11.5px;margin-top:6px">En la etapa 5 el nombre y cargo se traerán del SGD al verificar.</div>`)}
+    return `<div class="g2"><div>${frame('Personas del SGD', `<div style="font-size:11.5px;margin-bottom:6px">El SGD busca por usuario; se guarda también el nombre completo para elegir la fila correcta (nunca por posición). Se editan en la misma fila.</div><div class="lv" style="height:auto;max-height:200px"><table><tr><th style="width:96px">Usuario</th><th>Nombre completo y cargo</th><th style="width:70px"></th></tr>${C.personas.map((p, i) => `<tr><td><input type="text" class="mono" data-per="${i}" data-pk="usuario" value="${esc(p.usuario)}" style="width:84px"></td><td><input type="text" data-per="${i}" data-pk="nombre" data-up="1" value="${esc(p.nombre)}" style="width:100%;text-transform:uppercase"><input type="text" data-per="${i}" data-pk="cargo" data-up="1" value="${esc(p.cargo)}" style="width:100%;margin-top:3px;text-transform:uppercase"></td><td>${btn('Quitar', 'data-a="per-del" data-i="' + i + '"', 'peq')}</td></tr>`).join('')}</table></div><div class="row" style="margin-top:8px"><input type="text" id="nuPU" placeholder="usuario" style="width:90px"><input type="text" id="nuPN" placeholder="NOMBRE COMPLETO" style="width:190px;text-transform:uppercase"><input type="text" id="nuPC" placeholder="CARGO" style="width:140px;text-transform:uppercase">${btn('Agregar', 'data-a="per-add"', 'def peq')}</div><div style="font-size:11.5px;margin-top:6px">En la etapa 5 el nombre y cargo se traerán del SGD al verificar.</div>`)}
       ${frame('Quién visa y quién firma', `<label class="lb">Visador (siempre el mismo)</label>${comboP('visador', C.visador)}<label class="lb">Firmante (siempre el mismo)</label>${comboP('firmante', C.firmante)}`)}</div><div>
       ${frame('Valores fijos del formulario del SGD', `<label class="lb">Tipo de respuesta</label><input type="text" data-cf="form.tipoResp" value="${esc(F.tipoResp)}" style="width:100%"><label class="lb">Tipo de documento</label><input type="text" data-cf="form.tipoDoc" value="${esc(F.tipoDoc)}" style="width:100%"><label class="lb">Tipo de materia</label><input type="text" data-cf="form.tipoMateria" value="${esc(F.tipoMateria)}" style="width:100%"><label class="lb">Ciudad</label><input type="text" data-cf="form.ciudad" value="${esc(F.ciudad)}" style="width:100%"><label class="lb">Actos con efecto sobre terceros</label><input type="text" data-cf="form.actos" value="${esc(F.actos)}" style="width:100%"><div style="font-size:11.5px;margin-top:6px">La <b>Materia</b> no va aquí: es el ANT. de cada oficio.</div>`)}
-      ${frame('Distribución', `<label class="lb">Lista guardada en el SGD («Mis Listas»)</label><input type="text" data-cf="listaDist" value="${esc(C.listaDist)}" style="width:100%"><div style="font-size:11.5px;margin:6px 0">Créala una vez en el SGD. PNF la busca por nombre: si no existe o está vacía, se detiene y avisa.</div><label class="lb">Grupo adicional (pestaña «Grupos» del SGD)</label><input type="text" data-cf="grupoDist" value="${esc(C.grupoDist)}" style="width:100%"><div style="font-size:11.5px;margin:6px 0">Se agrega después de la lista. Escribe el nombre completo, igual que en el SGD (con su guion «–»). Déjalo vacío para no agregar ninguno. Si no lo encuentra, PNF se detiene antes de guardar.</div>`)}
+      ${frame('Distribución', `<label class="lb">Lista guardada en el SGD («Mis Listas»)</label><input type="text" data-cf="listaDist" value="${esc(C.listaDist)}" style="width:100%"><div style="font-size:11.5px;margin:6px 0">Créala una vez en el SGD. PNF la busca por nombre: si no existe o está vacía, se detiene y avisa.</div><label class="lb">Grupos que se agregan (pestaña «Grupos» del SGD)</label><div class="lv" style="height:auto;max-height:150px"><table><tr><th>Nombre del grupo</th><th style="width:70px"></th></tr>${C.gruposDist.length ? C.gruposDist.map((g, i) => `<tr><td><input type="text" data-gru="${i}" value="${esc(g)}" style="width:100%"></td><td>${btn('Quitar', 'data-a="gru-del" data-i="' + i + '"', 'peq')}</td></tr>`).join('') : '<tr><td colspan="2">Ninguno: solo se agrega la lista.</td></tr>'}</table></div><div class="row" style="margin-top:6px"><input type="text" id="nuGru" placeholder="nombre del grupo, igual que en el SGD" style="flex:1;min-width:220px">${btn('Agregar', 'data-a="gru-add"', 'def peq')}</div><div style="font-size:11.5px;margin:6px 0">Se agregan después de la lista, uno tras otro. Escribe cada nombre completo, igual que en el SGD (con su guion «–»); se edita en la misma fila. Si falta alguno, PNF se detiene antes de guardar.</div>`)}
       ${frame('Al terminar', `<label><input type="checkbox" data-cf="pausaGuardar" ${C.pausaGuardar ? 'checked' : ''}> Pausar antes de «Guardar» para revisar el formulario</label><div style="font-size:11.5px;margin-top:6px">«Despachar» siempre es manual: PNF baja hasta el botón y lo resalta.</div>`)}</div></div>`;
   }
   function cfgLec() {
@@ -608,7 +638,7 @@ table.t tr.fl th { background:#f4f3ef; padding:2px 3px; border-color:#ddd #bbb #
     const adm = esAdm(), t = esTit();
     $('#toolbar').innerHTML = (t ? '<button class="tb" data-a="guardar">💾 Guardar</button><span class="tsep"></span>' : aporta() ? '<button class="tb" data-a="examinar">➕ Agregar oficio</button><span class="tsep"></span>' : '') + (t ? '<button class="tb" data-a="verif">🔄 Verificar bandeja</button>' : '') + '<button class="tb" data-a="act">↻ Actualizar datos</button><span class="tsep"></span><button class="tb" data-go="excel">📊 Excel acumulado</button><span class="tsep"></span><button class="tb" data-go="config">⚙ Configuración</button>';
     $('#tabs').innerHTML = menu().map(m => m === '|' ? '<span class="sepx"></span>' : `<button class="mtab ${S.vista === m[0] ? 'on' : ''} ${ETAPAS[m[0]] ? 'fut' : ''}" data-go="${m[0]}">${m[1]}</button>`).join('');
-    const al = alertas().map(a => `<div class="note ${a[0]}">${a[1]}</div>`).join('');
+    const al = htmlAvisos(alertas());
     let h;
     if (S.vista === 'oficios') h = al + frameAportes() + (!t && L.usuario ? `<div class="ro">👁 Estás viendo los datos de <b>${esc(R.titular)}</b> en solo lectura.</div>` : '') + vOficios();
     else if (S.vista === 'sup') h = al + vSup();
@@ -886,6 +916,24 @@ table.t tr.fl th { background:#f4f3ef; padding:2px 3px; border-color:#ddd #bbb #
     render();
   }
   const guardaCfg = motivo => guardar(motivo || 'configuración');
+  const nombreGrupo = x => String(x || '').replace(/\s+/g, ' ').trim();
+  const grupoRepetido = (n, menos) => { const l = D.cfg.gruposDist; for (let i = 0; i < l.length; i++) if (i !== menos && claveGrupo(l[i]) === claveGrupo(n)) return true; return false; };
+  async function editarGrupo(i, valorNuevo) {
+    const n = nombreGrupo(valorNuevo), antes = D.cfg.gruposDist[i]; if (antes === undefined || n === antes) return;
+    if (!n || grupoRepetido(n, i)) { render(); return aviso(!n ? 'El nombre no puede quedar vacío. Para sacar un grupo usa «Quitar».' : 'Ese grupo ya está en la lista.'); }
+    D.cfg.gruposDist[i] = n; await guardaCfg('grupos de distribución');
+  }
+  async function editarPersona(i, campo, valorNuevo) {
+    const p = D.cfg.personas[i]; if (!p) return;
+    const v = campo === 'usuario' ? String(valorNuevo).trim().toLowerCase() : String(valorNuevo).trim().toUpperCase(); if (v === p[campo]) return;
+    let mal = '';
+    if (campo === 'usuario') { if (!/^[a-z][a-z0-9._-]{2,}$/.test(v)) mal = 'Escribe el usuario del SGD tal cual (letras, sin espacios).'; else for (let k = 0; k < D.cfg.personas.length; k++) if (k !== i && D.cfg.personas[k].usuario === v) mal = 'Ese usuario ya está en la lista.'; }
+    else if (campo === 'nombre' && !v) mal = 'El nombre completo no puede quedar vacío.';
+    if (mal) { render(); return aviso(mal); }
+    if (campo === 'usuario') { if (D.cfg.visador === p.usuario) D.cfg.visador = v; if (D.cfg.firmante === p.usuario) D.cfg.firmante = v; }   // quien visa o firma sigue siendo la misma persona
+    p[campo] = v; if (campo !== 'cargo') p.ok = false;
+    await guardaCfg('personas del SGD');
+  }
 
   root.addEventListener('click', async e => {
     const el = e.target.closest('[data-a],[data-go],[data-ct],[data-cbpick],[data-cbtog],[data-ord],[data-pg],[data-fila]'); if (!el) { if (!e.target.closest('.cb')) { cbCerrar(); $$('.cbIn').forEach(i => { const o = entradaPend(); i.value = (S.vista === 'lectura' && o ? o.exp : exAct()); }); } return; } const d = el.dataset;
@@ -916,6 +964,7 @@ table.t tr.fl th { background:#f4f3ef; padding:2px 3px; border-color:#ddd #bbb #
       case 'apa': { const a = S.aportes.find(x => x.id === d.id), r = a && D.oficios[a.exp] && D.oficios[a.exp].bloques[a.fila]; if (r) { r.cat = a.cat; r.custom = ''; r.st = 'sug'; } await marcarAporte(d.id, 'aplicada', 'aporte aplicado'); render(); break; }
       case 'apd': await marcarAporte(d.id, 'descartada', 'aporte descartado'); render(); break;
       case 'apc': await marcarAporte(d.id, 'corregido', 'error del memo corregido'); render(); break;
+      case 'av-pag': $('#tip').style.display = 'none'; S.pagAv[d.k] = { i: +d.n }; render(); break;
       case 'vis': L.vistos = L.vistos || {}; L.vistos[d.id] = 1; saveL(); render(); break;
       case 'memo-pdf': await descargarMemo('pdf'); break;
       case 'memo-doc': await descargarMemo('doc'); break;
@@ -973,6 +1022,8 @@ table.t tr.fl th { background:#f4f3ef; padding:2px 3px; border-color:#ddd #bbb #
       case 'cat-add': { D.catalogo.push({ id: 'n' + Date.now(), t: 'Nuevo análisis…', kw: [] }); await guardaCfg('catálogo de análisis'); const ta = $('[data-cat-t="' + (D.catalogo.length - 1) + '"]'); if (ta) { const lv = ta.closest('.lv'); if (lv) lv.scrollTop = lv.scrollHeight; ta.focus(); ta.select(); } break; }
       case 'cat-up': if (i > 0) { [D.catalogo[i - 1], D.catalogo[i]] = [D.catalogo[i], D.catalogo[i - 1]]; await guardaCfg('catálogo de análisis'); } break;
       case 'cat-del': if (D.catalogo.length > 1) { D.catalogo.splice(i, 1); await guardaCfg('catálogo de análisis'); } break;
+      case 'gru-add': { const n = nombreGrupo(valor('#nuGru')); if (!n) { aviso('Escribe el nombre del grupo, igual que en el SGD.'); break; } if (grupoRepetido(n, -1)) { aviso('Ese grupo ya está en la lista.'); break; } D.cfg.gruposDist.push(n); await guardaCfg('grupos de distribución'); break; }
+      case 'gru-del': { if (D.cfg.gruposDist[+d.i] === undefined) break; D.cfg.gruposDist.splice(+d.i, 1); await guardaCfg('grupos de distribución'); break; }
       case 'per-add': { const u = valor('#nuPU').toLowerCase(), n = valor('#nuPN').toUpperCase(), c = valor('#nuPC').toUpperCase(); if (!/^[a-z][a-z0-9._-]{2,}$/.test(u) || !n) { aviso('Escribe el usuario del SGD y el nombre completo.'); break; } if (D.cfg.personas.some(p => p.usuario === u)) { aviso('Ese usuario ya está en la lista.'); break; } D.cfg.personas.push({ usuario: u, nombre: n, cargo: c, ok: false }); await guardaCfg('personas del SGD'); break; }
       case 'per-del': { const p = D.cfg.personas[i]; if (!p) break; if (p.usuario === D.cfg.visador || p.usuario === D.cfg.firmante) { aviso('No se puede quitar: es el visador o el firmante.'); break; } D.cfg.personas.splice(i, 1); await guardaCfg('personas del SGD'); break; }
       case 'gem-test': await probarGemini(); break;
@@ -994,6 +1045,8 @@ table.t tr.fl th { background:#f4f3ef; padding:2px 3px; border-color:#ddd #bbb #
     else if (d.flt) { S.tb.f[d.flt] = t.value; S.tb.pag = 1; renderTabla(); }
     else if (t.id === 'tbTam') { S.tb.tam = t.value; S.tb.pag = 1; renderTabla(); }
     else if (d.cf !== undefined) { setPath(D.cfg, d.cf, t.type === 'checkbox' ? t.checked : t.value); await guardaCfg(); }
+    else if (d.gru !== undefined) await editarGrupo(+d.gru, t.value);
+    else if (d.per !== undefined) await editarPersona(+d.per, d.pk, t.value);
     else if (d.catT !== undefined) { D.catalogo[+d.catT].t = t.value; await guardaCfg('catálogo de análisis'); }
     else if (d.catR !== undefined) { const x = D.catalogo[+d.catR], v = t.value; delete x.dejar; delete x.porDefecto; if (v === 'dejar') x.dejar = true; if (v === 'inf') { D.catalogo.forEach(y => { if (y !== x && y.porDefecto === 'INF') delete y.porDefecto; }); x.porDefecto = 'INF'; } await guardaCfg('catálogo de análisis'); }
     else if (d.catK !== undefined) { D.catalogo[+d.catK].kw = t.value.split(',').map(s => s.trim()).filter(Boolean); await guardaCfg('catálogo de análisis'); }
@@ -2208,7 +2261,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
   const devueltos = () => Object.keys(datos().oficios || {}).filter(e => datos().oficios[e].sgd === 'Devuelto');
 
   /* — pantalla «Respuesta en SGD» — */
-  const PASOS = ['Bandeja de entrada: filtrar por el expediente y abrirlo', 'Expediente: «Adjuntar respuesta» › Documento para firma (sólo PDF)', 'Formulario: tipo de documento, tipo de materia, materia, ciudad y actos con efecto sobre terceros', 'Adjuntar el PDF del memo (Agregar › archivo › Adjuntar)', 'Visador: Modificar › buscar usuario › Agregar › Volver', 'Firmante: Modificar › buscar usuario › Agregar › Volver', 'Distribución: Agregar › Mis Listas › lista guardada (y el grupo adicional) › Volver', 'Guardar', 'DESPACHAR — este clic es siempre tuyo'];
+  const PASOS = ['Bandeja de entrada: filtrar por el expediente y abrirlo', 'Expediente: «Adjuntar respuesta» › Documento para firma (sólo PDF)', 'Formulario: tipo de documento, tipo de materia, materia, ciudad y actos con efecto sobre terceros', 'Adjuntar el PDF del memo (Agregar › archivo › Adjuntar)', 'Visador: Modificar › buscar usuario › Agregar › Volver', 'Firmante: Modificar › buscar usuario › Agregar › Volver', 'Distribución: Agregar › Mis Listas › lista guardada (y los grupos) › Volver', 'Guardar', 'DESPACHAR — este clic es siempre tuyo'];
   const persona = u => datos().cfg.personas.find(p => p.usuario === u) || { usuario: u, nombre: u, cargo: '' };
   function vSgd() {
     const ex = exAct(), o = datos().oficios[ex];
@@ -2219,7 +2272,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     return roBanner() + barraOficio(true) + '<div class="g2"><div>' +
       frame('Estado del expediente en el SGD', `<span class="estado ${claseEstado(o.sgd)}">${esc(o.sgd)}</span> ${lleva} <span style="font-size:11px">· verificado ${esc(cuando(o.chk))}</span>${aviso2}${histResp(o)}${o.sgd === 'Por despachar' ? `<div class="note ${memoViejo(o.exp) ? 'mal' : 'warn'}" style="margin:8px 0 0">${memoViejo(o.exp) ? '⚠ El memo preparado en el SGD quedó <b>antiguo</b>: cambiaste algo después. Créalo de nuevo y elimina el anterior en el SGD.' : '📤 Preparado en el SGD' + (o.preparado ? ' el ' + esc(cuando(o.preparado)) : '') + ': solo falta pulsar «Despachar».'}${t ? `<div class="row" style="margin-top:6px">${memoViejo(o.exp) ? '' : btn('Ir a despachar', 'data-a="ir-despachar" data-id="' + esc(o.exp) + '"', 'def peq')}${btn('Crear el memo de nuevo', 'data-a="crear-nuevo" data-id="' + esc(o.exp) + '"', memoViejo(o.exp) ? 'def peq' : 'peq')}${btn('Descartar…', 'data-a="descartar-prep" data-id="' + esc(o.exp) + '"', 'peq')}</div>` : ''}</div>` : ''}`) +
       frame('Memo a adjuntar', lista ? `<span class="estado e-v">memo listo</span><span class="pdfi" data-a="pdf-ver" title="Previsualizar el memo">PDF</span>${esc(nombreMemo(o))}.pdf <span style="font-size:11px;color:#555">(clic en el ícono para previsualizar · el PDF se genera justo antes de enviar)</span>` : `<span class="estado e-r">Falta confirmar ${c.n - c.ok} bloque(s) del análisis</span> ${btn('Ir al análisis', 'data-go="analisis"', 'peq')}`) +
-      frame('Se rellenará así (valores de Configuración › SGD)', `<dl class="kv" style="grid-template-columns:170px minmax(0,1fr)">${dd('Tipo de respuesta', esc(F.tipoResp))}${dd('Tipo de documento', esc(F.tipoDoc))}${dd('Tipo de materia', esc(F.tipoMateria))}${dd('Materia', '<div style="max-height:34px;overflow:hidden" data-tip="' + esc(o.ant) + '">' + esc(o.ant) + '</div>')}${dd('Ciudad', esc(F.ciudad))}${dd('Actos con efecto sobre terceros', esc(F.actos))}${dd('Visador', esc(v.nombre) + ' (' + esc(v.usuario) + ')')}${dd('Firmante', esc(f.nombre) + ' (' + esc(f.usuario) + ')')}${dd('Distribución', 'Mis Listas › «' + esc(C.listaDist) + '»' + (grupoDe(C) ? '<br>Grupos › «' + esc(grupoDe(C)) + '»' : ''))}</dl>`) + '</div><div>' +
+      frame('Se rellenará así (valores de Configuración › SGD)', `<dl class="kv" style="grid-template-columns:170px minmax(0,1fr)">${dd('Tipo de respuesta', esc(F.tipoResp))}${dd('Tipo de documento', esc(F.tipoDoc))}${dd('Tipo de materia', esc(F.tipoMateria))}${dd('Materia', '<div style="max-height:34px;overflow:hidden" data-tip="' + esc(o.ant) + '">' + esc(o.ant) + '</div>')}${dd('Ciudad', esc(F.ciudad))}${dd('Actos con efecto sobre terceros', esc(F.actos))}${dd('Visador', esc(v.nombre) + ' (' + esc(v.usuario) + ')')}${dd('Firmante', esc(f.nombre) + ' (' + esc(f.usuario) + ')')}${dd('Distribución', 'Mis Listas › «' + esc(C.listaDist) + '»' + gruposDe(C).map(g => '<br>Grupos › «' + esc(g) + '»').join(''))}</dl>`) + '</div><div>' +
       frame('Enviar', `<div class="row">${btn('Enviar en SGD', 'data-a="sgd-enviar"' + (lista && t && !RUN ? '' : ' disabled'), 'def')}${btn('Verificar bandeja', 'data-a="verif"' + (t ? '' : ' disabled'), 'peq')}</div><div style="font-size:11.5px;margin-top:8px">Al pulsarlo, esta ventana se contrae para que veas el SGD y los pasos se van marcando en un recuadro abajo a la derecha. Al final «Despachar» queda resaltado con líneas segmentadas: lo pulsas tú y PNF detecta que el expediente quedó respondido. ${t ? '' : '<br><b>Solo el titular (' + esc(R.titular) + ') puede enviar al SGD.</b>'}</div>`) + '</div></div>' +
       `<div class="pie" style="display:flex;gap:8px;margin-top:10px"><button class="vb" data-go="memo">← Memo</button><span class="sp"></span><button class="vb" data-go="oficios">Volver a Oficios</button></div>`;
   }
@@ -2273,13 +2326,13 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     const c = conteo(o); if (!c.n || c.ok !== c.n) return aviso('Faltan bloques por confirmar en el análisis.');
     const C = D.cfg, v = persona(C.visador), f = persona(C.firmante);
     if (!C.listaDist || !v.usuario || !f.usuario) return aviso('Revisa en Configuración › SGD el visador, el firmante y la lista de distribución.');
-    const r = await dialogo('Enviar en SGD', `<div>Se va a preparar la respuesta de <b>${esc(ex)}</b> en el SGD:</div><ol style="margin:6px 0 0;padding-left:20px;line-height:1.5"><li>abre el expediente desde la bandeja,</li><li>crea el «Documento para firma (sólo PDF)» y adjunta el memo,</li><li>pone visador <b>${esc(v.nombre)}</b>, firmante <b>${esc(f.nombre)}</b>${grupoDe(C) ? ',' : ' y'} la lista «${esc(C.listaDist)}»${grupoDe(C) ? ' y el grupo «' + esc(grupoDe(C)) + '»' : ''},</li><li>pulsa Guardar${C.pausaGuardar ? ' (antes te deja revisar)' : ''}.</li></ol><div style="margin-top:8px"><b>«Despachar» lo pulsas tú.</b> Mientras trabaja no uses el SGD.</div>${modo === 'nuevo' ? '<div class="note warn" style="margin-top:8px">Ya hay un memo preparado en el SGD: se creará un <b>segundo</b>.</div>' : ''}${avisoOtraPagina()}${notaSinAgregar()}`, [['ok', 'Enviar', true], ['no', 'Cancelar']]);
+    const r = await dialogo('Enviar en SGD', `<div>Se va a preparar la respuesta de <b>${esc(ex)}</b> en el SGD:</div><ol style="margin:6px 0 0;padding-left:20px;line-height:1.5"><li>abre el expediente desde la bandeja,</li><li>crea el «Documento para firma (sólo PDF)» y adjunta el memo,</li><li>pone visador <b>${esc(v.nombre)}</b>, firmante <b>${esc(f.nombre)}</b>${gruposDe(C).length ? ',' : ' y'} la lista «${esc(C.listaDist)}»${gruposDe(C).length ? (gruposDe(C).length === 1 ? ' y el grupo ' : ' y los grupos ') + gruposDe(C).map(g => '«' + esc(g) + '»').join(', ') : ''},</li><li>pulsa Guardar${C.pausaGuardar ? ' (antes te deja revisar)' : ''}.</li></ol><div style="margin-top:8px"><b>«Despachar» lo pulsas tú.</b> Mientras trabaja no uses el SGD.</div>${modo === 'nuevo' ? '<div class="note warn" style="margin-top:8px">Ya hay un memo preparado en el SGD: se creará un <b>segundo</b>.</div>' : ''}${avisoOtraPagina()}${notaSinAgregar()}`, [['ok', 'Enviar', true], ['no', 'Cancelar']]);
     if (r !== 'ok') return;
     toast('Generando el memo en PDF…'); let pdf;
     ocupado('Generando el memo en PDF…', nombreMemo(o));
     try { await quieto(60); pdf = await memoPDF(ex); await PDFS.guardar('memo:' + ex, pdf.bytes); } catch (e) { libre(); return aviso('No se pudo generar el memo: ' + esc(e.message || String(e))); }
     libre();
-    RUN = { id: idAp(), exp: ex, fase: 'bandeja', paso: 0, sub: 0, estado: 'corriendo', msg: 'Comenzando…', ts: Date.now(), archivo: nombreMemo(o) + '.pdf', ant: o.ant, firma: firmaMemo(ex), cfg: { tipoResp: C.form.tipoResp, tipoDoc: C.form.tipoDoc, tipoMateria: C.form.tipoMateria, ciudad: C.form.ciudad, actos: C.form.actos, visador: v, firmante: f, lista: C.listaDist, grupo: grupoDe(C), pausa: C.pausaGuardar } };
+    RUN = { id: idAp(), exp: ex, fase: 'bandeja', paso: 0, sub: 0, estado: 'corriendo', msg: 'Comenzando…', ts: Date.now(), archivo: nombreMemo(o) + '.pdf', ant: o.ant, firma: firmaMemo(ex), cfg: { tipoResp: C.form.tipoResp, tipoDoc: C.form.tipoDoc, tipoMateria: C.form.tipoMateria, ciudad: C.form.ciudad, actos: C.form.actos, visador: v, firmante: f, lista: C.listaDist, grupos: gruposDe(C), pausa: C.pausaGuardar } };
     saveRun(); ocultarVentana(true); tarjeta();
     if (paginaSGD() === 'bandeja') await correrRun(); else { msgRun('Abriendo la bandeja de entrada…'); location.href = SGD_BANDEJA(); }
   }
@@ -2433,7 +2486,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     await adjuntarMemo(); RUN.paso = 4; RUN.sub = 3; saveRun();
     await elegirPersona('Visador', 'botonAgregarVisador', 'buscarUsuarioCrearResolucionVisacion', 'botonVolverAgregarVisadores', C.visador); RUN.paso = 5; RUN.sub = 4; saveRun();
     await elegirPersona('Firmante', 'botonAgregarFirmante', 'buscarUsuarioCrearResolucionFirma', 'botonVolverAgregarFirmantes', C.firmante); RUN.paso = 6; RUN.sub = 5; saveRun();
-    await distribucion(C.lista, C.grupo); RUN.paso = 7; RUN.sub = 6; saveRun();
+    await distribucion(C.lista, C.grupos || C.grupo); RUN.paso = 7; RUN.sub = 6; saveRun();
     verificarFormulario(C);
     if (C.pausa) { msgRun('Revisa el formulario. Cuando esté bien, pulsa «Continuar» para guardar.', 'espera'); return; }
     await guardarFormulario();
@@ -2480,7 +2533,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     q1('input[id$=":botonAgregarDestinatario"]', cand[0]).click(); await esperarQuieto(15000);
     const vol = await esperar(() => porId(idVolver, 'input'), 10000); if (!vol) falla('No encontré el botón «Volver».'); vol.click(); await esperarQuieto(20000);
   }
-  const grupoDe = C => String(C.grupoDist || '').trim();
+  const gruposDe = C => { const l = arr(C.gruposDist) || [], r = []; for (let i = 0; i < l.length; i++) if (String(l[i]).trim()) r.push(String(l[i]).trim()); return r; };
   // nombre de grupo comparable (sin tildes ni mayúsculas, cualquier guión igual). Se compara COMPLETO: hay grupos que empiezan igual.
   const claveGrupo = x => String(x || '').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[\u2010-\u2015\u2212]/g, '-').replace(/\s+/g, ' ').trim();
   // además de la lista: un grupo de la pestaña «Grupos» (buscar por nombre y pulsar «Seleccionar», que lo agrega)
@@ -2500,7 +2553,8 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     if (cand.length !== 1) mal('Hay ' + cand.length + ' grupos llamados «' + grupo + '»; no elijo a ciegas.');
     cand[0].click(); await esperarQuieto(15000);
   }
-  async function distribucion(lista, grupo) {
+  async function distribucion(lista, grupos) {
+    const gs = Array.isArray(grupos) ? grupos : grupos ? [grupos] : [];
     msgRun('Distribución: lista «' + lista + '»…');
     const ag = porId('crearGenerico:botonAgregarDistribucion', 'input') || porId('botonAgregarDistribucion', 'input'); if (!ag) falla('No encontré el botón «Agregar» de la distribución.');
     ag.click(); const pest = await esperar(() => { const td = qa('td[id$="tabListaDestinatarios_lbl"]').find(visible); return td; }, 12000); if (!pest) falla('No se abrió la ventana de distribución.');
@@ -2508,7 +2562,7 @@ Tablas: cada tabla del oficio cuyo encabezado tiene las columnas FECHA, LUGAR, H
     const filas = await esperar(() => { const fs = qa('a[id$=":botonAgregarListaDestFrecuentes"]').filter(visible).map(i => i.closest('tr')); return fs.length ? fs : null; }, 12000); if (!filas) falla('No veo ninguna lista en «Mis Listas». ¿Existe «' + lista + '»?');
     const cand = filas.filter(tr => norm(tr.innerText).includes(norm(lista))); if (cand.length !== 1) falla(cand.length ? 'Hay ' + cand.length + ' listas que coinciden con «' + lista + '».' : 'No existe la lista «' + lista + '» en tus «Mis Listas». Créala en el SGD y reintenta.');
     q1('a[id$=":botonAgregarListaDestFrecuentes"]', cand[0]).click(); await esperarQuieto(15000);
-    if (grupo) await agregarGrupo(grupo);
+    for (let i = 0; i < gs.length; i++) await agregarGrupo(gs[i]);
     const vol = await esperar(() => porId('botonVolverAgregarDistribucion', 'input'), 10000); if (!vol) falla('No encontré el botón «Volver».'); vol.click(); await esperarQuieto(20000);
   }
   async function faseDespachar() {
